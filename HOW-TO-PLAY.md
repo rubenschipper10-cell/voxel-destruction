@@ -1,38 +1,17 @@
 # How to play Voxel Destruction
 
-You need Windows 10 or 11, 64-bit. The game is 36 MB.
+Version 0.6.0. You need Windows 10 or 11, 64-bit. The game is one file, 100 MB.
 
-## Step 1 - Get the three files
+## Step 1 - Download the one file
 
-Download these three files and keep them together:
+Download `VoxelDestruction.exe`:
 
-| File | Size |
-| --- | --- |
-| `VoxelDestruction-part1.bin` | 20 MB |
-| `VoxelDestruction-part2.bin` | 16 MB |
-| `PLAY.bat` | 1 KB |
+<https://github.com/rubenschipper10-cell/voxel-destruction/releases/latest/download/VoxelDestruction.exe>
 
-The chat can only send 25 MB at one time. That is why the game comes in two
-parts. The two parts are one ZIP file, cut in half.
+That one file is the whole game. The game data sits inside the file, so you do
+not unpack anything. Windows saves downloads in the folder `Downloads`.
 
-Alternative: download the whole ZIP (36 MB) in one file:
-<https://filebin.net/voxel-destruction-v010/destruction-godot-base-win.zip>
-
-The link is temporary and expires after about 6 days. Ask in the chat for a
-new link if it does not work.
-
-## Step 2 - Put all three files in one folder
-
-Windows saves all downloads in the folder `Downloads`. If the three files are
-there, you are ready. Do not move only one of them.
-
-## Step 3 - Double-click PLAY.bat
-
-The script does three things:
-
-1. Joins the two parts into `VoxelDestruction.zip`.
-2. Unpacks the ZIP into a new folder called `VoxelDestruction`.
-3. Starts `VoxelDestruction.exe`.
+## Step 2 - Double-click `VoxelDestruction.exe`
 
 The first start takes about 10 seconds. After that the game starts at once.
 
@@ -41,34 +20,77 @@ The first start takes about 10 seconds. After that the game starts at once.
 Click **More info**, then **Run anyway**. The program has no signature.
 This warning is normal for a new game.
 
-### Next time you want to play
+## Step 3 - Play
 
-Open the folder `VoxelDestruction` and double-click `VoxelDestruction.exe`.
-You do not need `PLAY.bat` again.
+Next time, double-click the same file again. You can copy `VoxelDestruction.exe`
+to any folder you like.
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
 | Mouse | look |
-| Left click | fire the explosive ball |
 | W A S D | walk |
 | Shift | run |
 | Space | jump |
+| 1 | Hammer |
+| 2 | Rocket launcher |
+| 3 | C4 |
+| 4 | Orbital laser |
+| 5 | Sonic gun |
+| Left click | use the active weapon |
+| G | detonate all C4 charges |
+| R | reload the rocket launcher |
 | Esc | pause and free the mouse |
+| Esc, then GRAPHICS | preset, window mode and resolution |
+| Esc, then UPDATES | check for updates |
 | Click | play again |
 | Alt+F4 | quit |
 
+### Goal
+
+The corner shows how much of the block you have destroyed and how many fuel
+tanks are left. Blow up every fuel tank, or take the whole block apart.
+
+### Graphics
+
+Press Esc to pause. The GRAPHICS panel lets you pick a preset (LOW, MEDIUM,
+HIGH, ULTRA), the window mode and the resolution. The choice is saved and
+comes back the next time you start the game. MEDIUM is the default.
+
+ULTRA and HIGH turn on bounce light and screen reflections. If the game is
+slow, pick MEDIUM or LOW.
+
+### Destruction
+
+Walls and floors need support. When a hit removes the support, the part
+above breaks off and falls in slabs. Big falls can bring a building down
+and can knock over what stands next to it. Wood burns and spreads fire.
+Gas barrels fly away and explode.
+
+### The five weapons
+
+1. **Hammer** - a short, heavy swing. It knocks a small bite out of the
+   nearest wall. No cooldown.
+2. **Rocket launcher** - an explosive ball. Six rockets in the drum. Press R
+   to reload.
+3. **C4** - stick up to eight charges on walls, floors or ceilings. Each
+   charge blinks red and has a wire. Press G to blow them all at once.
+4. **Orbital laser** - mark a point and a ring tightens for about 1.2 s.
+   Then a beam cuts a narrow column. Cooldown is 16 s. Wood catches fire.
+5. **Sonic gun** - a wide, flat wave. It shatters glass and breaks a face
+   without a deep crater. Cooldown is 4 s.
+
+The bottom right of the screen shows the active weapon, its key, its ammo
+or charges and its cooldown bar. The five slots sit below the card.
+
 ## If something does not work
 
-- **The window opens and closes at once.** Make sure all three files are in
-  the same folder, then run `PLAY.bat` again.
-- **"VoxelDestruction.exe is not found".** The unpack failed. Check that the
-  two part files are complete: 20,971,520 bytes and 16,537,251 bytes.
+- **The window opens and closes at once.** Check that the file is a complete
+  download of 104,573,280 bytes. Download it again if it is smaller.
 - **The game starts but the screen is black.** Your graphics card needs
   Vulkan. Update your graphics driver.
-- **The game is slow.** Open the game settings and lower the shadow size or
-  turn off MSAA.
+- **The game is slow.** Press Esc and pick a lower preset in GRAPHICS.
 
 ## Technical details
 
