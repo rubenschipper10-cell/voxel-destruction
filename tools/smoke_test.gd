@@ -5,17 +5,19 @@ extends SceneTree
 ## full building collapse, with the worst frame time of the collapse passes.
 ## Run: godot --headless --path . --script res://tools/smoke_test.gd
 
-const WEAPON_NAMES := ["hammer", "rocket", "c4", "orbital", "sonic"]
+const WEAPON_NAMES := ["hammer", "rocket", "c4", "nuke", "sonic", "cluster", "grenade"]
 
 const SPOTS := [
 	Vector3(19.0, 1.3, 16.3), # hammer: 1.7 m from the apartment wall
 	Vector3(22.0, 1.3, 12.0), # rocket: 6 m from the wall
 	Vector3(25.0, 1.3, 35.4), # C4: 2.6 m from the north wall inside the block
-	Vector3(12.5, 1.3, 15.0), # orbital: marks the wall
+	Vector3(52.0, 1.3, 52.0), # nuke: a dense block, far from the later checks
 	Vector3(21.0, 1.3, 15.0), # sonic: 3 m from the wall
+	Vector3(14.0, 1.3, 41.4), # cluster: over the north wall
+	Vector3(36.0, 1.3, 40.6), # grenade: at the west wall of the block
 ]
 
-const WAITS := [0.30, 1.30, 0.55, 2.20, 0.35]
+const WAITS := [0.30, 1.30, 0.55, 2.60, 0.35, 3.20, 4.20]
 
 var _phase := 0
 var _phase_time := 0.0
@@ -84,7 +86,7 @@ func _check_static() -> void:
 	for action in [
 		"move_forward", "move_back", "move_left", "move_right", "jump",
 		"sprint", "fire", "pause", "weapon_1", "weapon_2", "weapon_3",
-		"weapon_4", "weapon_5", "detonate", "reload", "reset_map",
+		"weapon_4", "weapon_5", "weapon_6", "weapon_7", "detonate", "reload", "reset_map",
 	]:
 		if not InputMap.has_action(action):
 			push_error("smoke: missing input action %s" % action)
@@ -137,10 +139,26 @@ func _check_static() -> void:
 		push_error("smoke: weapon system not attached to the camera")
 		_failed = true
 	else:
-		for method in ["fire", "set_active", "detonate_c4", "charges_count", "charge_positions"]:
+		for method in ["fire", "set_active", "detonate_c4", "charges_count", "charge_positions", "weapon_count", "ammo_of", "keys"]:
 			if not _weapons.has_method(method):
 				push_error("smoke: weapon system misses %s" % method)
 				_failed = true
+		if int(_weapons.call("weapon_count")) != 7:
+			push_error("smoke: expected 7 weapons, got %d" % int(_weapons.call("weapon_count")))
+			_failed = true
+		var keys: Array = _weapons.call("keys")
+		print("smoke: weapon keys=%s ammo=%s" % [str(keys), str([
+			_weapons.call("ammo_of", 0), _weapons.call("ammo_of", 1), _weapons.call("ammo_of", 2),
+			_weapons.call("ammo_of", 3), _weapons.call("ammo_of", 4), _weapons.call("ammo_of", 5),
+			_weapons.call("ammo_of", 6),
+		])])
+		if keys.size() != 7 or str(keys) != str(["1", "2", "3", "4", "5", "6", "7"]):
+			push_error("smoke: weapon keys are not 1 to 7")
+			_failed = true
+		if int(_weapons.call("ammo_of", 3)) < 1 or int(_weapons.call("ammo_of", 5)) < 1 or int(_weapons.call("ammo_of", 6)) < 1:
+			push_error("smoke: the new weapons start without ammo")
+			_failed = true
+		_test_no_orbital()
 		if not int(_weapons.call("charges_count")) == 0:
 			push_error("smoke: C4 charges at start")
 			_failed = true
@@ -207,20 +225,25 @@ func _check_static() -> void:
 		push_error("smoke: no audio node in the scene")
 		_failed = true
 
-	# Graphics settings must save and load.
+	# Graphics settings must save and load, and the shake value with them.
 	GameSettings.preset = 3
 	GameSettings.window_mode = 2
 	GameSettings.resolution = Vector2i(1600, 900)
+	GameSettings.shake = 40
 	GameSettings.save_settings()
 	GameSettings.preset = 0
 	GameSettings.window_mode = 0
 	GameSettings.resolution = Vector2i(1280, 720)
+	GameSettings.shake = 100
 	GameSettings.load_settings()
-	print("smoke: settings saved/loaded preset=%d window=%d res=%s" % [
-		GameSettings.preset, GameSettings.window_mode, GameSettings.resolution,
+	print("smoke: settings saved/loaded preset=%d window=%d res=%s shake=%d" % [
+		GameSettings.preset, GameSettings.window_mode, GameSettings.resolution, GameSettings.shake,
 	])
 	if GameSettings.preset != 3 or GameSettings.window_mode != 2 or GameSettings.resolution != Vector2i(1600, 900):
 		push_error("smoke: graphics settings did not survive save and load")
+		_failed = true
+	if GameSettings.shake != 40:
+		push_error("smoke: the shake setting did not survive save and load (%d)" % GameSettings.shake)
 		_failed = true
 
 	# MEDIUM must give real bounce light; HIGH adds reflections.
@@ -266,8 +289,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.7.1" or Updater.compare_versions("0.8.0", running) != 1:
-		push_error("smoke: running version is not 0.7.1 (%s)" % running)
+	if running != "0.8.0" or Updater.compare_versions("0.9.0", running) != 1:
+		push_error("smoke: running version is not 0.8.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -350,6 +373,7 @@ func _run_tests() -> void:
 	await _test_blast_parts()
 	await _test_reset()
 
+	_test_shake()
 	_check_pause()
 	print("SMOKE_RESULT: %s" % ("FAIL" if _failed else "OK"))
 	quit(1 if _failed else 0)
@@ -368,13 +392,21 @@ func _run_weapons() -> void:
 
 		var cells_before := _world.destroyed_total
 		var debris_before := int(_debris.call("spawned_count"))
+		var ammo_before := int(_weapons.call("ammo_of", i))
+		if i == 3:
+			_max_delta = 0.0
+			_measuring = true
+			_debris.call("reset_stats")
 		await _fire_weapon(i)
 		await _wait(WAITS[i])
+		if i == 3:
+			_measuring = false
 
 		var cells := _world.destroyed_total - cells_before
 		var spawned := int(_debris.call("spawned_count")) - debris_before
-		print("smoke: weapon %d %s cells_removed=%d debris_made=%d live_debris=%d" % [
-			i + 1, WEAPON_NAMES[i], cells, spawned, int(_debris.call("live_count")),
+		var ammo_after := int(_weapons.call("ammo_of", i))
+		print("smoke: weapon %d %s cells_removed=%d debris_made=%d live_debris=%d ammo=%d->%d" % [
+			i + 1, WEAPON_NAMES[i], cells, spawned, int(_debris.call("live_count")), ammo_before, ammo_after,
 		])
 		if cells <= 0:
 			push_error("smoke: weapon %d (%s) removed no cells" % [i + 1, WEAPON_NAMES[i]])
@@ -382,6 +414,11 @@ func _run_weapons() -> void:
 		if spawned <= 0:
 			push_error("smoke: weapon %d (%s) made no debris" % [i + 1, WEAPON_NAMES[i]])
 			_failed = true
+		if ammo_before > 0 and ammo_after >= ammo_before:
+			push_error("smoke: weapon %d (%s) did not use ammo" % [i + 1, WEAPON_NAMES[i]])
+			_failed = true
+		if i == 3:
+			await _check_nuke_batches()
 
 
 func _fire_weapon(index: int) -> void:
@@ -406,6 +443,62 @@ func _fire_weapon(index: int) -> void:
 			_failed = true
 		return
 	_weapons.call("fire")
+
+
+## The nuke must damage in stages, each stage small enough for the frame, and
+## it must remove a very large number of cells. Also proves the laser is gone.
+func _check_nuke_batches() -> void:
+	var strike: Node = get_first_node_in_group("nuke_strike")
+	if strike == null:
+		push_error("smoke: the nuke did not start a staged strike")
+		_failed = true
+		return
+	var stages := int(strike.call("stages_done"))
+	var worst := float(strike.call("worst_stage_ms"))
+	var cells := int(strike.call("cells_removed"))
+	var debris_ms := float(_debris.call("worst_ms"))
+	print("smoke: nuke stages=%d worst_stage_ms=%.2f carve_ms=%.2f cells=%d frame_ms=%.2f debris_script_ms=%.2f" % [
+		stages, worst, float(strike.call("worst_carve_ms")), cells, _max_delta * 1000.0, debris_ms,
+	])
+	if stages < 5:
+		push_error("smoke: the nuke ran only %d stages" % stages)
+		_failed = true
+	if cells < 1500:
+		push_error("smoke: the nuke removed only %d cells" % cells)
+		_failed = true
+	if worst <= 0.0 or worst > 20.0:
+		push_error("smoke: one nuke stage took %.2f ms" % worst)
+		_failed = true
+	if _max_delta * 1000.0 > 160.0:
+		push_error("smoke: the nuke frame took %.1f ms" % (_max_delta * 1000.0))
+		_failed = true
+	if debris_ms > 20.0:
+		push_error("smoke: nuke debris script cost is %.2f ms in one frame" % debris_ms)
+		_failed = true
+
+
+## Nothing of the orbital laser may be left: no file, no key, no code word.
+func _test_no_orbital() -> void:
+	if FileAccess.file_exists("res://scripts/weapon/orbital_strike.gd"):
+		push_error("smoke: orbital_strike.gd still exists")
+		_failed = true
+	var stack: Array[String] = ["res://scripts"]
+	var hits: Array[String] = []
+	while not stack.is_empty():
+		var folder: String = stack.pop_back()
+		for file in DirAccess.get_files_at(folder):
+			var path := folder + "/" + str(file)
+			if not path.ends_with(".gd"):
+				continue
+			var text := FileAccess.get_file_as_string(path).to_lower()
+			if text.contains("orbital") or text.contains("laser"):
+				hits.append(path)
+		for sub in DirAccess.get_directories_at(folder):
+			stack.append(folder + "/" + str(sub))
+	print("smoke: orbital laser code hits=%d" % hits.size())
+	if not hits.is_empty():
+		push_error("smoke: orbital laser code is left in %s" % str(hits))
+		_failed = true
 
 
 ## A gas barrel must come loose, fly and explode.
@@ -461,9 +554,12 @@ func _test_collapse() -> void:
 
 ## A C4 charge on a wall must fall when the wall behind it is destroyed.
 func _test_c4_fall() -> void:
-	_teleport(Vector3(36.0, 1.3, 40.6), PI)
+	_teleport(Vector3(28.0, 1.3, 38.8), PI)
 	_weapons.call("set_active", 2)
 	await _wait(0.25)
+	var cam := _player.get_node("Head/Camera") as Camera3D
+	var eye := cam.global_position
+	var forward := -cam.global_basis.z
 	_weapons.call("fire")
 	await _wait(0.25)
 	var before: Array = _weapons.call("charge_positions")
@@ -525,6 +621,7 @@ func _test_full_collapse() -> void:
 	]
 	_weapons.call("set_active", 1)
 	var fell_before := _world.collapsed_total
+	_debris.call("reset_stats")
 	_max_delta = 0.0
 	_measuring = true
 	for side in sides:
@@ -539,14 +636,19 @@ func _test_full_collapse() -> void:
 
 	var fell := _world.collapsed_total - fell_before
 	var worst := float(_collapse.call("worst_frame_ms"))
-	print("smoke: full collapse cells_fell=%d worst_pass_ms=%.2f worst_frame_ms=%.2f debris_live=%d debris_spawned=%d" % [
+	var debris_ms := float(_debris.call("worst_ms"))
+	print("smoke: full collapse cells_fell=%d worst_pass_ms=%.2f worst_frame_ms=%.2f debris_live=%d debris_spawned=%d debris_script_ms=%.2f merged=%d heap=%d" % [
 		fell, worst, _max_delta * 1000.0, int(_debris.call("live_count")), int(_debris.call("spawned_count")),
+		debris_ms, int(_debris.call("merged_count")), int(_debris.call("heap_pieces")),
 	])
 	if fell <= 0:
 		push_error("smoke: the full collapse removed no cells")
 		_failed = true
 	if worst <= 0.0:
 		push_error("smoke: no collapse frame time recorded")
+		_failed = true
+	if debris_ms > 20.0:
+		push_error("smoke: debris script cost is %.2f ms in one frame (budget 4.0)" % debris_ms)
 		_failed = true
 
 
@@ -565,12 +667,17 @@ func _test_secondary_break() -> void:
 		"count": cells.size(),
 	}
 	_debris.call("spawn_chunks", [group])
-	await _wait(2.4)
+	await _wait(3.6)
 	var splits := int(_debris.call("split_count")) - before
 	var settled := int(_debris.call("settled_count"))
-	print("smoke: secondary break pieces=%d settled=%d" % [splits, settled])
+	var merged := int(_debris.call("merged_count"))
+	var heap := int(_debris.call("heap_pieces"))
+	print("smoke: secondary break pieces=%d settled=%d merged=%d heap_cells=%d" % [splits, settled, merged, heap])
 	if splits < 2:
 		push_error("smoke: a hard landing did not break the piece (%d new pieces)" % splits)
+		_failed = true
+	if merged <= 0 or heap <= 0:
+		push_error("smoke: resting rubble was not merged into the still heap")
 		_failed = true
 
 
@@ -687,6 +794,70 @@ func _teleport(pos: Vector3, yaw: float) -> void:
 
 func _wait(seconds: float) -> void:
 	await create_timer(seconds).timeout
+
+
+## The SHAKE slider: 0 to 100, saved, and exactly zero shake at 0.
+func _test_shake() -> void:
+	var camera := _player.get_node_or_null("Head/Camera") as Camera3D
+	var head := _player.get_node_or_null("Head") as Node3D
+	var slider: Node = _find_child_named(_hud, "ShakeSlider") if _hud != null else null
+	print("smoke: shake slider=%s" % str(slider != null))
+	if camera == null or head == null:
+		push_error("smoke: no camera or head for the shake test")
+		_failed = true
+		return
+	if slider == null or not (slider is HSlider):
+		push_error("smoke: the pause panel has no SHAKE slider")
+		_failed = true
+		return
+	var slider_node := slider as HSlider
+	if absf(slider_node.max_value - 100.0) > 0.01 or absf(slider_node.min_value) > 0.01:
+		push_error("smoke: the shake slider is not 0 to 100")
+		_failed = true
+
+	GameSettings.shake = 0
+	_player.call("add_trauma", 1.0)
+	_player.call("_process", 0.016)
+	var off0 := absf(camera.h_offset) + absf(camera.v_offset) + absf(head.rotation.z)
+	GameSettings.shake = 25
+	_player.call("add_trauma", 1.0)
+	_player.call("_process", 0.016)
+	var off25 := absf(camera.h_offset) + absf(camera.v_offset)
+	GameSettings.shake = 100
+	_player.call("add_trauma", 1.0)
+	_player.call("_process", 0.016)
+	var off100 := absf(camera.h_offset) + absf(camera.v_offset)
+	print("smoke: shake off=%.4f at25=%.4f at100=%.4f (old travel was 12.0)" % [off0, off25, off100])
+	if off0 > 0.000001:
+		push_error("smoke: shake is not zero at setting 0")
+		_failed = true
+	if off25 <= 0.0 or off100 <= off25:
+		push_error("smoke: the shake setting does not scale the camera")
+		_failed = true
+	if off100 > 4.05:
+		push_error("smoke: shake travel is above one third of the old travel (%.2f)" % off100)
+		_failed = true
+
+	GameSettings.set_shake(0)
+	GameSettings.shake = 55
+	GameSettings.load_settings()
+	if GameSettings.shake != 0:
+		push_error("smoke: shake 0 was not saved")
+		_failed = true
+	GameSettings.set_shake(25)
+	_player.call("reset_to", _player.global_position, _player.global_rotation.y)
+
+
+func _find_child_named(root: Node, wanted: String) -> Node:
+	if root == null:
+		return null
+	for child in root.get_children():
+		if child.name == wanted:
+			return child
+		var found := _find_child_named(child, wanted)
+		if found != null:
+			return found
+	return null
 
 
 func _check_pause() -> void:

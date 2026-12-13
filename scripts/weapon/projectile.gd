@@ -2,13 +2,42 @@ class_name VoxelProjectile
 extends Node3D
 
 ## Explosive ball: flies with a slight arc, raycasts forward, then carves.
+## The same node is the rocket shell and a cluster bomblet. setup() changes the
+## blast radius, the effect profile, the sound, the flight time and the size,
+## so a bomblet costs one small sphere and one short-lived spot light.
 
 const GRAVITY := 7.0
 const BLAST_RADIUS := 2.4
 
 var velocity := Vector3.ZERO
 var lifetime := 7.0
+var radius := BLAST_RADIUS
+var profile := "rocket"
+var sound := "rocket"
+var sound_db := 3.0
+var sound_pitch := 0.95
+var size := 1.0
+var spin := 9.0
 var _dead := false
+
+
+## Call before add_child so the visual is built at the right size.
+func setup(
+	blast_radius: float,
+	fx_profile: String,
+	sound_name := "rocket",
+	volume_db := 3.0,
+	pitch := 0.95,
+	flight := 7.0,
+	visual := 1.0
+) -> void:
+	radius = maxf(blast_radius, 0.3)
+	profile = fx_profile
+	sound = sound_name
+	sound_db = volume_db
+	sound_pitch = pitch
+	lifetime = flight
+	size = clampf(visual, 0.25, 2.0)
 
 
 func _ready() -> void:
@@ -31,7 +60,7 @@ func _physics_process(delta: float) -> void:
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
 	if hit.is_empty():
 		global_position = to
-		rotate_x(delta * 9.0)
+		rotate_x(delta * spin)
 	else:
 		_explode(hit["position"])
 
@@ -46,34 +75,37 @@ func _explode(pos: Vector3) -> void:
 	var hit_mat := 0
 	if world != null:
 		hit_mat = world.cell_material_at(pos)
-		result = world.destroy_sphere(pos, BLAST_RADIUS)
+		result = world.destroy_sphere(pos, radius)
 
 	var debris := tree.get_first_node_in_group("debris_manager")
 	if debris != null:
 		if int(result["count"]) > 0:
-			debris.spawn_rubble(result["positions"], result["materials"], pos)
-		debris.shockwave(pos, BLAST_RADIUS * 3.5, 14.0)
+			debris.call("spawn_rubble", result["positions"], result["materials"], pos)
+		debris.call("shockwave", pos, radius * 3.5, 14.0)
 
-	BlastFX.spawn(tree.current_scene, pos, "rocket")
-	Sfx.play("rocket", pos, 3.0, 0.95)
+	var scene := tree.current_scene
+	BlastFX.spawn(scene, pos, profile)
+	Sfx.play(sound, pos, sound_db, sound_pitch)
 	var mats: PackedByteArray = result.get("materials", PackedByteArray())
 	Sfx.for_materials(mats, pos)
 	var props := tree.get_first_node_in_group("props")
 	if props != null:
-		props.call("damage", pos, BLAST_RADIUS * 1.5, 1.0)
+		props.call("damage", pos, radius * 1.5, 1.0)
 	if hit_mat == VoxelMaterials.METAL:
-		FXUtil.sparks(tree.current_scene, pos, Vector3.UP, 18, Color(1.0, 0.88, 0.55))
+		FXUtil.sparks(scene, pos, Vector3.UP, 18, Color(1.0, 0.88, 0.55))
 	var fire := tree.get_first_node_in_group("fire_system")
 	if fire != null:
-		fire.call("ignite", pos, 2.2)
+		fire.call("ignite", pos, radius * 0.95)
 	queue_free()
 
 
 func _build_visual() -> void:
 	var mesh := MeshInstance3D.new()
 	var sphere := SphereMesh.new()
-	sphere.radius = 0.16
-	sphere.height = 0.32
+	sphere.radius = 0.16 * size
+	sphere.height = 0.32 * size
+	sphere.radial_segments = 10
+	sphere.rings = 5
 	mesh.mesh = sphere
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = Color(0.15, 0.12, 0.10)
@@ -83,11 +115,12 @@ func _build_visual() -> void:
 	mat.emission = Color(1.0, 0.45, 0.10)
 	mat.emission_energy_multiplier = 3.0
 	mesh.material_override = mat
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mesh)
 
 	var glow := OmniLight3D.new()
 	glow.light_color = Color(1.0, 0.55, 0.2)
-	glow.light_energy = 2.0
-	glow.omni_range = 4.0
+	glow.light_energy = 2.0 * size
+	glow.omni_range = 4.0 * size
 	glow.shadow_enabled = false
 	add_child(glow)

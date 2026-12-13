@@ -22,7 +22,7 @@ const BARREL_REACH := 1.4
 ## Horizontal bridge length each material can carry without a column below.
 ## Concrete floors span a room, brick walls only a small arch.
 const SPAN := {
-	VoxelMaterials.CONCRETE: 26,
+	VoxelMaterials.CONCRETE: 20,
 	VoxelMaterials.BRICK: 2,
 	VoxelMaterials.WOOD: 10,
 	VoxelMaterials.GLASS: 2,
@@ -51,6 +51,10 @@ var _destroyed_above := 0
 var _rng := RandomNumberGenerator.new()
 var _gas_barrels: Array[Dictionary] = []
 var _quiet := false
+## Timing of the last collapse pass, in microseconds, for the frame report.
+var last_support_usec := 0
+var last_collect_usec := 0
+var last_group_usec := 0
 
 
 func _ready() -> void:
@@ -187,16 +191,66 @@ func support_at_cell(gx: int, gy: int, gz: int) -> int:
 	return _support[_idx(gx, gy, gz)]
 
 
+## Support is not one column. A cell hangs from every side that is connected to
+## the ground, so a floor holds on its edges after its middle is gone. Its own
+## weight above cuts the reach, and a single-side bridge cuts it more: a long
+## span bends, then breaks, instead of dropping at once.
 func is_supported_cell(gx: int, gy: int, gz: int) -> bool:
 	if not in_bounds(gx, gy, gz):
 		return true
 	var i := _idx(gx, gy, gz)
-	if _grid[i] == 0:
+	var mat := _grid[i]
+	if mat == 0:
 		return true
 	var value := _support[i]
 	if value == UNKNOWN:
 		return false
-	return value <= int(SPAN.get(_grid[i], 4))
+	var span := float(SPAN.get(mat, 4))
+	if float(value) > span:
+		return false
+	if float(value) <= span * 0.55:
+		return true
+	# Only floors and beams bend under weight. Brick, glass and metal panels
+	# keep the old rule, so the city stands exactly as it did at load.
+	if mat != VoxelMaterials.CONCRETE and mat != VoxelMaterials.WOOD:
+		return true
+	var load := _load_above(gx, gy, gz)
+	var cap := span * (1.0 - minf(0.45, float(load) / (span * 4.0)))
+	if float(value) > cap:
+		return false
+	# A long arm held from one side only is a thin bridge: it lets go sooner.
+	if _support_sides(gx, gy, gz) <= 1 and float(value) > span * 0.9:
+		return false
+	return true
+
+
+## Solid cells above this one in its own column: the mass it carries.
+func _load_above(gx: int, gy: int, gz: int) -> int:
+	var load := 0
+	var i := _idx(gx, gy, gz)
+	for _y in range(gy + 1, WORLD_CELLS.y):
+		i += WORLD_CELLS.x
+		if _grid[i] != 0:
+			load += 1
+	return load
+
+
+## How many sides give this cell a shorter path to the ground. One side is a
+## cantilever or a thin bridge; two or more is a real span that can hang.
+func _support_sides(gx: int, gy: int, gz: int) -> int:
+	var value := support_at_cell(gx, gy, gz)
+	if value == UNKNOWN:
+		return 0
+	var sides := 0
+	if cell_material(gx - 1, gy, gz) != 0 and support_at_cell(gx - 1, gy, gz) < value:
+		sides += 1
+	if cell_material(gx + 1, gy, gz) != 0 and support_at_cell(gx + 1, gy, gz) < value:
+		sides += 1
+	if cell_material(gx, gy, gz - 1) != 0 and support_at_cell(gx, gy, gz - 1) < value:
+		sides += 1
+	if cell_material(gx, gy, gz + 1) != 0 and support_at_cell(gx, gy, gz + 1) < value:
+		sides += 1
+	return sides
 
 
 func unsupported_count() -> int:
@@ -280,14 +334,18 @@ func _update_support(box_min: Vector3i, box_max: Vector3i) -> void:
 				if best <= MAX_SUPPORT:
 					_support[i] = best
 					queue.append(i)
-	_relax(queue)
+	# The wave must reach sideways into the walls, but not flood the whole
+	# block: a few metres around the box is enough to carry the span.
+	_relax(queue, Vector3i(maxi(0, box_min.x - 6), maxi(0, box_min.y - 6), maxi(0, box_min.z - 6)),
+		Vector3i(mini(WORLD_CELLS.x - 1, box_max.x + 6), mini(WORLD_CELLS.y - 1, box_max.y + 6), mini(WORLD_CELLS.z - 1, box_max.z + 6)))
 
 
-func _relax(queue: Array[int]) -> void:
+func _relax(queue: Array[int], low := Vector3i(-1, -1, -1), high := Vector3i(-1, -1, -1)) -> void:
 	var xs := WORLD_CELLS.x
 	var ys := WORLD_CELLS.y
 	var zs := WORLD_CELLS.z
 	var layer := xs * ys
+	var bounded := low.x >= 0
 	while not queue.is_empty():
 		var i: int = queue.pop_back()
 		var v: int = _support[i]
@@ -300,7 +358,7 @@ func _relax(queue: Array[int]) -> void:
 			# Same material carries the span up a column; a new material starts
 			# a fresh column (a metal vent on a concrete roof is supported).
 			var up := i + xs
-			if _grid[up] != 0:
+			if _grid[up] != 0 and (not bounded or (x >= low.x and x <= high.x and y + 1 <= high.y and z >= low.z and z <= high.z)):
 				var up_value := v if _grid[up] == _grid[i] else 0
 				if up_value < _support[up]:
 					_support[up] = up_value
@@ -311,27 +369,27 @@ func _relax(queue: Array[int]) -> void:
 			continue
 		if y > 0:
 			var down := i - xs
-			if _grid[down] != 0 and nv < _support[down]:
+			if _grid[down] != 0 and (not bounded or (x >= low.x and x <= high.x and y - 1 >= low.y and z >= low.z and z <= high.z)) and nv < _support[down]:
 				_support[down] = nv
 				queue.append(down)
 		if x > 0:
 			var west := i - 1
-			if _grid[west] != 0 and nv < _support[west]:
+			if _grid[west] != 0 and (not bounded or (x - 1 >= low.x and z >= low.z and z <= high.z)) and nv < _support[west]:
 				_support[west] = nv
 				queue.append(west)
 		if x + 1 < xs:
 			var east := i + 1
-			if _grid[east] != 0 and nv < _support[east]:
+			if _grid[east] != 0 and (not bounded or (x + 1 <= high.x and z >= low.z and z <= high.z)) and nv < _support[east]:
 				_support[east] = nv
 				queue.append(east)
 		if z > 0:
 			var north := i - layer
-			if _grid[north] != 0 and nv < _support[north]:
+			if _grid[north] != 0 and (not bounded or (x >= low.x and x <= high.x and z - 1 >= low.z)) and nv < _support[north]:
 				_support[north] = nv
 				queue.append(north)
 		if z + 1 < zs:
 			var south := i + layer
-			if _grid[south] != 0 and nv < _support[south]:
+			if _grid[south] != 0 and (not bounded or (x >= low.x and x <= high.x and z + 1 <= high.z)) and nv < _support[south]:
 				_support[south] = nv
 				queue.append(south)
 
@@ -343,21 +401,32 @@ func destroy_sphere(center: Vector3, radius: float) -> Dictionary:
 	var positions: Array[Vector3] = []
 	var materials := PackedByteArray()
 	var reach := radius * 1.4
-	var min_x := maxi(0, int(floor((center.x - reach) / CELL)))
-	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((center.x + reach) / CELL)))
 	var min_y := maxi(0, int(floor((center.y - reach) / CELL)))
 	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + reach) / CELL)))
 	var min_z := maxi(0, int(floor((center.z - reach) / CELL)))
 	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + reach) / CELL)))
+	var xs := WORLD_CELLS.x
+	var layer := xs * WORLD_CELLS.y
 
+	# Only the cells inside the ball are scanned (the row width comes from the
+	# radius), and the grid is read directly. A big blast has to stay cheap.
 	for gz in range(min_z, max_z + 1):
+		var dz := (gz + 0.5) * CELL - center.z
 		for gy in range(min_y, max_y + 1):
-			for gx in range(min_x, max_x + 1):
-				var mat := cell_material(gx, gy, gz)
+			var dy := (gy + 0.5) * CELL - center.y
+			var left := reach * reach - dy * dy - dz * dz
+			if left <= 0.0:
+				continue
+			var half := sqrt(left)
+			var lo := maxi(0, int(floor((center.x - half) / CELL)))
+			var hi := mini(xs - 1, int(ceil((center.x + half) / CELL)))
+			var idx := lo + xs * gy + layer * gz
+			for gx in range(lo, hi + 1):
+				var mat := _grid[idx]
+				idx += 1
 				if mat == 0:
 					continue
-				var p := _cell_pos(gx, gy, gz)
-				var dist := p.distance_to(center)
+				var dist := Vector3((gx + 0.5) * CELL, (gy + 0.5) * CELL, (gz + 0.5) * CELL).distance_to(center)
 				var limit := radius * VoxelMaterials.resistance(mat)
 				if dist > limit * (0.86 + 0.28 * _rng.randf()):
 					continue
@@ -366,29 +435,97 @@ func destroy_sphere(center: Vector3, radius: float) -> Dictionary:
 	return _result(positions, materials)
 
 
-## Carves a narrow vertical column (orbital laser). Returns the same shape.
-func destroy_cylinder(center: Vector3, radius: float, up: float, down: float) -> Dictionary:
+## Removes every cell inside a ball, whatever the material. The nuke uses this
+## for the middle, where nothing may be left standing.
+func destroy_sphere_hard(center: Vector3, radius: float, budget := 4000) -> Dictionary:
 	var positions: Array[Vector3] = []
 	var materials := PackedByteArray()
-	var reach := radius + 1.0
-	var min_x := maxi(0, int(floor((center.x - reach) / CELL)))
-	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((center.x + reach) / CELL)))
-	var min_y := maxi(0, int(floor((center.y - down) / CELL)))
-	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + up) / CELL)))
-	var min_z := maxi(0, int(floor((center.z - reach) / CELL)))
-	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + reach) / CELL)))
-
+	if budget <= 0 or radius <= 0.0:
+		return _result(positions, materials)
+	var radius_sq := radius * radius
+	var min_y := maxi(0, int(floor((center.y - radius) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + radius) / CELL)))
+	var min_z := maxi(0, int(floor((center.z - radius) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + radius) / CELL)))
+	var xs := WORLD_CELLS.x
+	var layer := xs * WORLD_CELLS.y
 	for gz in range(min_z, max_z + 1):
+		if positions.size() >= budget:
+			break
+		var dz := (gz + 0.5) * CELL - center.z
 		for gy in range(min_y, max_y + 1):
-			for gx in range(min_x, max_x + 1):
-				var p := _cell_pos(gx, gy, gz)
-				var dy := p.y - center.y
-				if dy > up or dy < -down:
+			if positions.size() >= budget:
+				break
+			var dy := (gy + 0.5) * CELL - center.y
+			var left := radius_sq - dy * dy - dz * dz
+			if left <= 0.0:
+				continue
+			var half := sqrt(left)
+			var lo := maxi(0, int(floor((center.x - half) / CELL)))
+			var hi := mini(xs - 1, int(ceil((center.x + half) / CELL)))
+			var idx := lo + xs * gy + layer * gz
+			for gx in range(lo, hi + 1):
+				if positions.size() >= budget:
+					break
+				var mat := _grid[idx]
+				idx += 1
+				if mat == 0:
 					continue
-				var limit := radius * (0.85 + 0.30 * _rng.randf())
-				var dx := p.x - center.x
-				var dz := p.z - center.z
-				if dx * dx + dz * dz > limit * limit:
+				var px := (gx + 0.5) * CELL - center.x
+				var py := (gy + 0.5) * CELL - center.y
+				var pz := (gz + 0.5) * CELL - center.z
+				if px * px + py * py + pz * pz > radius_sq:
+					continue
+				_take_cell(gx, gy, gz, positions, materials)
+	return _result(positions, materials)
+
+
+## Removes a ring of cells between two radii. The nuke sends its shock out in
+## shells over about 1.5 s; each call is one small batch, so the frame holds.
+func destroy_shell(center: Vector3, inner: float, outer: float, budget := 700, ignore_resistance := false) -> Dictionary:
+	var positions: Array[Vector3] = []
+	var materials := PackedByteArray()
+	if budget <= 0 or outer <= inner:
+		return _result(positions, materials)
+	var inner_sq := maxf(0.0, inner) * maxf(0.0, inner)
+	var min_y := maxi(0, int(floor((center.y - outer) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + outer) / CELL)))
+	var min_z := maxi(0, int(floor((center.z - outer) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + outer) / CELL)))
+	var xs := WORLD_CELLS.x
+	var layer := xs * WORLD_CELLS.y
+	for gz in range(min_z, max_z + 1):
+		if positions.size() >= budget:
+			break
+		var dz := (gz + 0.5) * CELL - center.z
+		for gy in range(min_y, max_y + 1):
+			if positions.size() >= budget:
+				break
+			var dy := (gy + 0.5) * CELL - center.y
+			var left := outer * outer - dy * dy - dz * dz
+			if left <= 0.0:
+				continue
+			var half := sqrt(left)
+			var lo := maxi(0, int(floor((center.x - half) / CELL)))
+			var hi := mini(xs - 1, int(ceil((center.x + half) / CELL)))
+			var idx := lo + xs * gy + layer * gz
+			for gx in range(lo, hi + 1):
+				if positions.size() >= budget:
+					break
+				var mat := _grid[idx]
+				idx += 1
+				if mat == 0:
+					continue
+				var px := (gx + 0.5) * CELL - center.x
+				var py := (gy + 0.5) * CELL - center.y
+				var pz := (gz + 0.5) * CELL - center.z
+				var dist_sq := px * px + py * py + pz * pz
+				if dist_sq < inner_sq:
+					continue
+				var limit := outer
+				if not ignore_resistance:
+					limit *= VoxelMaterials.resistance(mat)
+				if dist_sq > limit * limit:
 					continue
 				_take_cell(gx, gy, gz, positions, materials)
 	return _result(positions, materials)
@@ -442,26 +579,55 @@ func collapse_box(box: AABB, max_cells: int) -> Dictionary:
 		mini(WORLD_CELLS.y - 1, int(ceil((box.position.y + box.size.y) / CELL)) + 1),
 		mini(WORLD_CELLS.z - 1, int(ceil((box.position.z + box.size.z) / CELL)) + 1)
 	)
+	var pass_start := Time.get_ticks_usec()
 	_update_support(box_min, box_max)
+	last_support_usec = Time.get_ticks_usec() - pass_start
 
-	var positions: Array[Vector3] = []
-	var materials := PackedByteArray()
-	var cells: Array[Vector3i] = []
+	# Take the worst cells first: the heaviest, longest hang goes before the
+	# edges do. A floor with a hole in the middle sags from the middle out, so
+	# the rest of it is still hanging when the first batch falls. Severity goes
+	# into eight buckets, because a sort of thousands of cells costs more than
+	# the whole collapse pass should.
+	var buckets: Array = []
+	for _i in 8:
+		buckets.append([])
 	for gz in range(box_min.z, box_max.z + 1):
 		for gy in range(box_min.y, box_max.y + 1):
 			for gx in range(box_min.x, box_max.x + 1):
-				if cells.size() >= max_cells:
-					break
 				var mat := cell_material(gx, gy, gz)
 				if mat == 0:
 					continue
 				if is_supported_cell(gx, gy, gz):
 					continue
-				cells.append(Vector3i(gx, gy, gz))
-				positions.append(_cell_pos(gx, gy, gz))
-				materials.append(mat)
+				var hang := support_at_cell(gx, gy, gz)
+				if hang == UNKNOWN:
+					hang = MAX_SUPPORT
+				var load := _load_above(gx, gy, gz)
+				var sides := _support_sides(gx, gy, gz)
+				var severity := hang * 2 + load * 3 + (0 if sides >= 2 else 18)
+				var slot := clampi(severity / 12, 0, 7)
+				buckets[slot].append({
+					"cell": Vector3i(gx, gy, gz),
+					"pos": _cell_pos(gx, gy, gz),
+					"mat": mat,
+				})
+	var positions: Array[Vector3] = []
+	var materials := PackedByteArray()
+	var cells: Array[Vector3i] = []
+	for bucket in range(7, -1, -1):
+		for candidate in buckets[bucket]:
+			if cells.size() >= max_cells:
+				break
+			cells.append(candidate["cell"])
+			positions.append(candidate["pos"])
+			materials.append(int(candidate["mat"]))
+		if cells.size() >= max_cells:
+			break
 
+	last_collect_usec = Time.get_ticks_usec() - pass_start - last_support_usec
+	var group_start := Time.get_ticks_usec()
 	var groups := ChunkGrouping.group(cells, materials)
+	last_group_usec = Time.get_ticks_usec() - group_start
 	var bounds := _bounds_of(positions)
 	for cell in cells:
 		_remove_cell(cell.x, cell.y, cell.z)
@@ -477,12 +643,8 @@ func _cell_pos(gx: int, gy: int, gz: int) -> Vector3:
 
 
 func _take_cell(gx: int, gy: int, gz: int, positions: Array[Vector3], materials: PackedByteArray) -> void:
-	if not in_bounds(gx, gy, gz):
-		return
-	var mat := cell_material(gx, gy, gz)
+	var mat := _remove_cell(gx, gy, gz)
 	if mat == 0:
-		return
-	if _remove_cell(gx, gy, gz) == 0:
 		return
 	positions.append(_cell_pos(gx, gy, gz))
 	materials.append(mat)

@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.7.1
+# Voxel Destruction — v0.8.0
 
 A first-person voxel city block that you can take apart. The city, the props
 and most sounds are made from code. The blast sound uses two public-domain
@@ -11,7 +11,7 @@ Engine: **Godot 4.8-stable** (pinned). Language: GDScript. Renderer: Forward+
 
 One file:
 [VoxelDestruction.exe](https://github.com/rubenschipper10-cell/voxel-destruction/releases/latest/download/VoxelDestruction.exe)
-(100 MB). Double-click it. The game data is inside the exe, so nothing needs
+(105 MB). Double-click it. The game data is inside the exe, so nothing needs
 to be unpacked.
 
 Windows may show "Windows protected your PC". Click **More info**, then
@@ -19,50 +19,50 @@ Windows may show "Windows protected your PC". Click **More info**, then
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
 
-## What is in v0.7.1
+## What is in v0.8.0
 
-This version fixes the self-update. The old updater copied the new game file
-over the running one in one step. When Windows blocked that copy, the game
-started the old file again with no message. The helper now copies the new
-file next to the old one, checks the size, and only then swaps the two files.
-It retries and writes a log. If the swap still fails, the next start shows
-what happened instead of looking like a finished update.
+Weapons, physics and effects. The look, the materials, the grade and the sound
+balance are the same.
+
+- **Screen shake is cut hard.** Travel is one third of the old value and it
+  fades three times faster. The hammer and the rocket do not shake the view at
+  all, and a blast farther away than 18 m does nothing. There is a new
+  **SHAKE** slider in the Esc panel (0 to 100, default 25). At 0 the camera
+  does not move, ever.
+- **The orbital laser is gone**, key, beam and all.
+- **New weapons.** Key 4 is a **nuke**: three shells, a huge staged blast, a
+  mushroom cloud and a very bright flash. Key 6 is a **cluster bomb** that
+  bursts in the air into ten bomblets. Key 7 is a **grenade** that bounces off
+  walls and blows after 3 s or on a hard hit. The corner shows every weapon
+  with its key and ammo.
+- **Real rubble physics.** Every piece is one rigid body with a convex shape
+  made from its own cells, a mass from its material and volume, and its own
+  friction and bounce. Pieces hit each other, tip, roll and stack.
+- **Weak points.** A hard landing breaks a piece by its material: concrete
+  into a few flat slabs, wood into long splinters along the grain, glass into
+  many small shards that scatter.
+- **A heavy landing breaks the map.** A big slab that lands on a beam knocks
+  the cells around it loose.
+- **Support is a span, not a column.** A floor with its middle gone hangs on
+  its edges, bends under the weight above it and breaks from the middle out.
+  A diagonal only or a thin single bridge lets go.
+- **Rubble rests.** Small pieces that stop merge into one still heap mesh, so
+  the heap stays visible and costs no physics.
+- **Much better blasts.** A layered fireball that cools white to orange to
+  dark in 0.3 s, a real light flash with bloom, a shockwave that warps the
+  picture behind it, a dust ring, thick smoke in several depths that drifts
+  for 6 to 10 s, embers and glowing chunks that cool down. The nuke adds a
+  stem, a cap, a wide base cloud and a long ground glow. Every weapon has its
+  own size and colour.
+- **A hard frame budget.** Debris work has a 4 ms budget per frame (one
+  spawn or settle can finish just over the line). The nuke damage arrives in
+  17 small batches over about 1.5 s.
+
+Still here from v0.7.1: the fixed self-updater, RESET MAP, the city block, the
+props, fire that spreads through wood and the gas barrels that fly and blow.
 
 If you run v0.7.0 or older, install this build by hand one time. The old
 updater is the broken part, so it cannot replace itself.
-
-- **Rubble keeps its shape.** A wall comes down as flat slabs with jagged
-  edges, a floor as thin plates and a corner as a corner. Glass breaks into
-  small shards. Wood splits into long splinters.
-- **Rubble breaks again.** A big piece that lands hard breaks into 3 to 8
-  smaller pieces that keep their own shape.
-- **Rubble settles.** A piece that almost stops snaps flat onto what is below
-  it and goes to sleep, so a heap looks stacked and not mixed.
-- **Weight per material.** A concrete slab falls fast and stops dead. A wood
-  plank tumbles, bounces a little and slides further.
-- **Dust and grit** come off every piece that hits something.
-- **Reactions build up.** A cut floor or column sags for 0.2 to 0.6 s, drops
-  grit and rumbles, and the part above leans towards the hole before it falls.
-- **A real blast.** A bright hot core with a strong light flash, a thin
-  shockwave ring, a low dust ring on the ground, thick smoke that rises and
-  drifts for 4 to 8 s, sparks, and a white edge on the screen when you are
-  close. The rocket, the C4, the fuel tanker and a gas barrel have different
-  sizes.
-- **New sound.** Blasts are four layers (thump, crack, tail, debris rain) plus
-  a real recording. Pieces thud by material, many pieces add up to a rumble,
-  and there is glass, wood, metal, a fire crackle loop and a low wind bed.
-- **RESET MAP** in the Esc panel and on the R key. Every cell comes back, all
-  fire and debris go, all props return, the goal goes to 0 and the player goes
-  to the start point. It takes about 0.2 s and does not reload the scene.
-- **The block percent** now counts only the cells that can be destroyed, so it
-  can reach 100%.
-
-The rest is the same as v0.6.0:
-
-- One town block: 10 structures, 66,068 solid cells in 0.5 m voxels, 33 props,
-  five weapons, fire that spreads through wood, gas barrels that fly and blow.
-- Esc menu: LOW / MEDIUM / HIGH / ULTRA, window mode, resolution, update check.
-- The game updates itself from the latest GitHub release.
 
 ## Controls
 
@@ -72,12 +72,12 @@ The rest is the same as v0.6.0:
 | Shift | run |
 | Space | jump |
 | Mouse | look |
-| 1 to 5 | pick a weapon |
+| 1 to 7 | pick a weapon |
 | Left click | use the active weapon |
 | G | detonate all C4 charges |
 | F | reload the rocket launcher |
 | R | reset the map |
-| Esc | pause, graphics, updates, RESET MAP |
+| Esc | pause, graphics, SHAKE slider, updates, RESET MAP |
 | Alt+F4 | quit |
 
 ## Build and publish
@@ -91,7 +91,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.7.1
+python tools/publish.py 0.8.0
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the
@@ -115,7 +115,7 @@ scenes/player.tscn      player body, capsule, head and camera
 scripts/game.gd         game start, reset, pause, HUD wiring
 scripts/core/           updater and graphics settings
 scripts/player/         first-person controller
-scripts/weapon/         weapons, projectile, C4, orbital strike, sonic wave
+scripts/weapon/         weapons, projectile, C4, nuke, cluster, grenade, sonic
 scripts/world/          voxels, chunks, city, collapse, grouping, lighting
 scripts/props/          props and prop physics
 scripts/debris/         rubble pieces, settling, secondary break
@@ -143,19 +143,28 @@ The files were trimmed and normalized. Every other sound is generated in
 Target is 1080p at 60 FPS on an RTX 4050 (50 W). These are headless script and
 physics timings on the build machine, not GPU frame rates:
 
-| Check | v0.6.0 | v0.7.0 |
+| Check | v0.7.1 | v0.8.0 |
 | --- | --- | --- |
-| Full collapse, worst frame, 4 runs | 127.3 ms | 7.2 to 53.1 ms |
-| Full collapse, p95 | 12.0 ms | 6.9 ms |
-| Whole map busy, worst frame, 2 runs | 24.1 ms | 13.6 to 17.3 ms |
-| Whole map busy, p95 | 7.1 ms | 6.9 ms |
+| Full collapse, worst frame | 27.6 ms | 26.4 to 37.5 ms |
+| Full collapse, p95 / mean | 7.4 / 7.0 ms | 7.1 / 6.9 ms |
+| Whole map busy, worst / p95 | 18.1 / 6.9 ms | 23.3 to 31.6 / 6.9 ms |
+| 12 m blast, damage code | 100.5 ms | 49.2 ms |
+| Nuke, worst frame / worst stage | none | 35 to 87 ms / 5.7 ms |
+| Debris script, worst frame | not measured | 4.6 to 6.7 ms |
 
+These numbers come from a shared headless Linux VM with no GPU, so the worst
+frame moves a lot between runs (the same collapse measured 26.4 to 37.5 ms).
 The single worst frame depends on how much comes down at once. One heavy
-collapse (2,971 to 3,072 cells in one fall) hit a 63 to 131 ms frame and a
-37 ms collapse pass. v0.6.0 had the same one-off spike (127 ms and 38.6 ms) on
-a smaller fall of 2,586 cells. The p95, the mean and the typical worst frame
-did not get worse.
+collapse (about 3,000 cells in one fall) can hit a 63 to 114 ms frame in a bad
+run; p95, mean and the typical worst frame match v0.7.1.
 
-The new rubble is bigger pieces with exact shapes, so there are fewer physics
+The nuke is a new weapon, so there is no old number. Its 17 damage stages stay
+under 7 ms each. The first frame of the blast (fireball, shockwave, light and
+the first rubble) took 35 to 87 ms in these runs; the smoke and the ground
+layers build a few frames later. On this VM much of the tail is physics: 200
+convex bodies make several physics steps when a frame runs long. Watch the
+real frame time on your card before you judge it.
+
+The new rubble uses convex shapes from the cells, so there are fewer physics
 bodies than before and the frames are faster. If your frame rate is low, pick
 MEDIUM or LOW in the Esc menu.

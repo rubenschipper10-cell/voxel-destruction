@@ -7,8 +7,8 @@ extends Node
 ## hole and rumbles, then goes. Only a few small boxes run per frame, so a full
 ## collapse cannot freeze the game. The worst pass is timed for the report.
 
-const MAX_CELLS_PER_PASS := 180
-const MAX_PASSES_PER_FRAME := 6
+const MAX_CELLS_PER_PASS := 120
+const MAX_PASSES_PER_FRAME := 1
 const FRAME_BUDGET_USEC := 4000
 const QUEUE_LIMIT := 300
 const SPLIT := Vector3(3.0, 2.0, 3.0) # 6 x 4 x 6 cells
@@ -121,7 +121,7 @@ func _drip() -> void:
 		if not bool(item["creaked"]):
 			item["creaked"] = true
 			Sfx.play("creak", box.get_center(), -7.0, _rng.randf_range(0.8, 1.1))
-			_shake(0.08)
+			_shake(0.08, p)
 
 
 func _release(item: Dictionary) -> void:
@@ -140,7 +140,7 @@ func _release(item: Dictionary) -> void:
 	var center := taken.get_center()
 	if count >= 25:
 		Sfx.play("collapse", center, -3.0 + minf(float(count) * 0.02, 5.0), 0.9)
-		_shake(clampf(0.12 + float(count) * 0.003, 0.0, 0.5))
+		_shake(clampf(0.12 + float(count) * 0.003, 0.0, 0.5), center)
 	if count >= 45 and _dust_cooldown <= 0.0:
 		_dust_cooldown = 0.35
 		BlastFX.spawn_dust_cloud(get_tree().current_scene, center, 0.7 + float(count) * 0.004)
@@ -153,10 +153,11 @@ func _release(item: Dictionary) -> void:
 			_queue.push_front(follow)
 
 
-func _shake(amount: float) -> void:
+## A collapse rumble is felt only nearby. The player cuts it with the setting.
+func _shake(amount: float, pos: Vector3) -> void:
 	var player := get_tree().get_first_node_in_group("player")
-	if player != null and player.has_method("add_trauma"):
-		player.add_trauma(amount)
+	if player != null and player.has_method("add_shake_at"):
+		player.call("add_shake_at", pos, amount, 18.0)
 
 
 func _split(box: AABB) -> Array[AABB]:

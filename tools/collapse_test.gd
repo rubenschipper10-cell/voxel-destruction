@@ -67,7 +67,7 @@ func _run() -> void:
 	for d in _deltas:
 		total += d
 	var mean: float = total / float(maxi(1, _deltas.size()))
-	print("COLLAPSE: fell=%d worst_pass=%.2fms worst_frame=%.2fms p95=%.2fms mean=%.2fms frames=%d debris=%d spawned=%d tile_rebuild=%.2fms" % [
+	print("COLLAPSE: fell=%d worst_pass=%.2fms worst_frame=%.2fms p95=%.2fms mean=%.2fms frames=%d debris=%d spawned=%d tile_rebuild=%.2fms avg=%.2fms n=%d debris_script=%.2fms" % [
 		_world.collapsed_total - before,
 		float(_collapse.call("worst_frame_ms")),
 		_max_delta * 1000.0,
@@ -77,5 +77,13 @@ func _run() -> void:
 		int(_debris.call("live_count")),
 		int(_debris.call("spawned_count")),
 		float(VoxelChunk.max_rebuild_usec) / 1000.0,
+		float(VoxelChunk.total_rebuild_usec) / float(maxi(1, VoxelChunk.rebuild_count)) / 1000.0,
+		VoxelChunk.rebuild_count,
+		float(_debris.call("worst_ms")),
+	])
+	print("COLLAPSE_BREAKDOWN: support=%.2fms collect=%.2fms group=%.2fms" % [
+		float(_world.last_support_usec) / 1000.0,
+		float(_world.last_collect_usec) / 1000.0,
+		float(_world.last_group_usec) / 1000.0,
 	])
 	quit(0)

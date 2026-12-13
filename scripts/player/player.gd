@@ -1,6 +1,7 @@
 extends CharacterBody3D
 
-## First-person controller: walk, sprint, jump, mouse look and blast shake.
+## First-person controller: walk, sprint, jump, mouse look and a small blast
+## shake. The SHAKE setting (0 to 100) scales it; 0 means no shake at all.
 
 const WEAPONS := preload("res://scripts/weapon/weapon_system.gd")
 
@@ -10,6 +11,13 @@ const WEAPONS := preload("res://scripts/weapon/weapon_system.gd")
 @export var gravity := 20.0
 @export var mouse_sensitivity := 0.0022
 @export var max_pitch_deg := 89.0
+
+## Travel is in metres at the camera, and the decay is how long a shake lasts.
+## Both are about one third of the old values, and the user setting cuts again.
+const SHAKE_TRAVEL := 2.0
+const SHAKE_ROT := 0.0117
+const TRAUMA_DECAY := 5.0
+const SHAKE_FREQUENCY := 36.0
 
 @onready var head: Node3D = $Head
 @onready var camera: Camera3D = $Head/Camera
@@ -22,6 +30,7 @@ var _weapons: Node3D
 
 func _ready() -> void:
 	add_to_group("player")
+	GameSettings.ensure_loaded()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	_weapons = WEAPONS.new()
 	_weapons.name = "Weapons"
@@ -36,14 +45,23 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
-	# Trauma based camera shake (used by explosions).
-	_trauma = maxf(0.0, _trauma - delta * 1.7)
-	var shake := _trauma * _trauma
-	_shake_time += delta * 36.0
-	camera.h_offset = sin(_shake_time * 1.3) * shake * 6.0
-	camera.v_offset = cos(_shake_time * 1.7) * shake * 6.0
-	head.rotation.x = _pitch + sin(_shake_time * 0.9) * shake * 0.035
-	head.rotation.z = sin(_shake_time * 1.1) * shake * 0.04
+	# Trauma based camera shake. One source of truth: the user setting. At 0
+	# the camera offset is exactly zero, so a blast cannot move the view.
+	_trauma = maxf(0.0, _trauma - delta * TRAUMA_DECAY)
+	var scale := clampf(float(GameSettings.shake) / 100.0, 0.0, 1.0)
+	var shake := _trauma * _trauma * scale
+	if shake > 0.00001:
+		_shake_time += delta * SHAKE_FREQUENCY
+		var travel := shake * SHAKE_TRAVEL
+		camera.h_offset = sin(_shake_time * 1.3) * travel
+		camera.v_offset = cos(_shake_time * 1.7) * travel
+		head.rotation.x = _pitch + sin(_shake_time * 0.9) * shake * SHAKE_ROT
+		head.rotation.z = sin(_shake_time * 1.1) * shake * SHAKE_ROT
+	else:
+		camera.h_offset = 0.0
+		camera.v_offset = 0.0
+		head.rotation.x = _pitch
+		head.rotation.z = 0.0
 
 
 func _physics_process(delta: float) -> void:
@@ -71,6 +89,18 @@ func add_trauma(amount: float) -> void:
 	_trauma = clampf(_trauma + amount, 0.0, 1.0)
 
 
+## Shake from a world point: cubic falloff, and nothing past the radius. Used
+## by falling rubble, collapsing walls and barrels, so a distant event is still.
+func add_shake_at(pos: Vector3, amount: float, radius := 18.0) -> void:
+	if GameSettings.shake <= 0 or amount <= 0.0 or radius <= 0.0:
+		return
+	var dist := camera.global_position.distance_to(pos)
+	if dist >= radius:
+		return
+	var falloff := 1.0 - dist / radius
+	add_trauma(amount * falloff * falloff * falloff)
+
+
 ## Back to the start point for RESET MAP, with a clean weapon state.
 func reset_to(origin: Vector3, yaw: float) -> void:
 	global_position = origin
@@ -78,5 +108,7 @@ func reset_to(origin: Vector3, yaw: float) -> void:
 	velocity = Vector3.ZERO
 	_pitch = 0.0
 	_trauma = 0.0
+	camera.h_offset = 0.0
+	camera.v_offset = 0.0
 	if _weapons != null and is_instance_valid(_weapons) and _weapons.has_method("reset_all"):
 		_weapons.call("reset_all")

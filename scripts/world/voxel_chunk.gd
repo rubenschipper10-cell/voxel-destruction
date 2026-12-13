@@ -8,6 +8,8 @@ const SIZE := Vector3i(64, 24, 64)
 const TILE := 8 # XZ size of one collision tile (kept small so a rebuild is cheap)
 const BAND := 8 # height of one collision tile, so a hole only rebuilds its band
 static var max_rebuild_usec := 0
+static var total_rebuild_usec := 0
+static var rebuild_count := 0
 
 const SHADER := preload("res://shaders/voxel.gdshader")
 
@@ -340,4 +342,7 @@ func _rebuild_tile(tile: int) -> void:
 		if spare != null:
 			spare.disabled = true
 
-	max_rebuild_usec = maxi(max_rebuild_usec, Time.get_ticks_usec() - started)
+	var used := Time.get_ticks_usec() - started
+	max_rebuild_usec = maxi(max_rebuild_usec, used)
+	total_rebuild_usec += used
+	rebuild_count += 1

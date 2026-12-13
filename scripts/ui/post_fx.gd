@@ -55,12 +55,13 @@ func _flash_now(strength: float) -> void:
 		return
 	if _tween != null and _tween.is_valid():
 		_tween.kill()
-	_flash.modulate = Color(1.0, 0.96, 0.90, strength * 0.9)
-	_white.color = Color(1.0, 0.97, 0.92, strength * strength * 0.35)
+	# Dim on purpose: the edge flash shows the blast without washing the view.
+	_flash.modulate = Color(1.0, 0.96, 0.90, strength * 0.28)
+	_white.color = Color(1.0, 0.97, 0.92, strength * strength * 0.07)
 	_tween = create_tween()
 	_tween.set_parallel(true)
 	_tween.tween_property(_flash, "modulate:a", 0.0, 0.42)
-	_tween.tween_property(_white, "color:a", 0.0, 0.18)
+	_tween.tween_property(_white, "color:a", 0.0, 0.16)
 
 
 func _edge_texture() -> Texture2D:

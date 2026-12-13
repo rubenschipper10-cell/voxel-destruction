@@ -91,7 +91,7 @@ func reset_map() -> void:
 	_resetting = true
 	var started := Time.get_ticks_usec()
 	# Nothing that can damage the map may live through a reset: a rocket in
-	# flight, an orbital strike still charging or an unspent C4 charge.
+	# flight, a nuke still going off, a grenade or an unspent C4 charge.
 	for node in get_tree().get_nodes_in_group("reset_clear"):
 		if is_instance_valid(node):
 			node.queue_free()

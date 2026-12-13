@@ -72,6 +72,57 @@ static func sparks(parent: Node, pos: Vector3, dir: Vector3, amount: int, tint :
 	parent.get_tree().create_timer(1.3).timeout.connect(burst.queue_free)
 
 
+## Slow, bright embers that float up out of a fire and drift with the wind.
+## They live longer than sparks and flicker down to a dark red.
+static func embers(parent: Node, pos: Vector3, dir: Vector3, amount: int, tint := Color(1.0, 0.62, 0.20)) -> void:
+	if parent == null or not parent.is_inside_tree() or amount <= 0:
+		return
+	var burst := GPUParticles3D.new()
+	burst.name = "Embers"
+	var process := ParticleProcessMaterial.new()
+	process.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	process.emission_sphere_radius = 0.55
+	process.direction = dir.normalized() if dir.length_squared() > 0.0001 else Vector3.UP
+	process.spread = 52.0
+	process.initial_velocity_min = 1.2
+	process.initial_velocity_max = 4.6
+	process.gravity = Vector3(1.1, 0.75, 0.4)
+	process.damping_min = 0.5
+	process.damping_max = 1.4
+	process.scale_min = 0.5
+	process.scale_max = 1.4
+	var ramp := Gradient.new()
+	ramp.offsets = PackedFloat32Array([0.0, 0.12, 0.55, 1.0])
+	ramp.colors = PackedColorArray([
+		Color(tint.r, tint.g, tint.b, 0.0),
+		tint,
+		Color(tint.r * 0.95, tint.g * 0.42, 0.08, 0.9),
+		Color(tint.r * 0.55, tint.g * 0.12, 0.02, 0.0),
+	])
+	var ramp_texture := GradientTexture1D.new()
+	ramp_texture.gradient = ramp
+	process.color_ramp = ramp_texture
+
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.075, 0.075)
+	quad.material = _spark_material_or_create()
+
+	burst.amount = clampi(amount, 2, 40)
+	burst.lifetime = 2.3
+	burst.one_shot = true
+	burst.explosiveness = 0.8
+	burst.local_coords = false
+	burst.process_material = process
+	burst.draw_pass_1 = quad
+	burst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	burst.visibility_aabb = AABB(Vector3(-10.0, -4.0, -10.0), Vector3(20.0, 16.0, 20.0))
+	parent.add_child(burst)
+	burst.global_position = pos
+	burst.emitting = true
+	burst.add_to_group("transient_fx")
+	parent.get_tree().create_timer(2.8).timeout.connect(burst.queue_free)
+
+
 ## Small dark chips of dirt and rubble that jump off an impact.
 static func grit(parent: Node, pos: Vector3, amount := 8, tint := Color(0.50, 0.47, 0.43)) -> void:
 	if parent == null or not parent.is_inside_tree() or amount <= 0:

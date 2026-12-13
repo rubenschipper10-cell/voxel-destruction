@@ -1,8 +1,9 @@
 class_name HUD
 extends CanvasLayer
 
-## Crosshair, FPS, destroyed cells, the pause overlay and the weapon card:
-## active name, key, ammo or charge count, cooldown bar and the five slots.
+## Crosshair, FPS, destroyed cells, the pause overlay and the weapon corner:
+## the full weapon list with key and ammo, the active name, the cooldown bar,
+## and the graphics panel with the SHAKE slider.
 
 const CD_WIDTH := 296.0
 const CARD_BG := Color(0.06, 0.07, 0.09, 0.72)
@@ -30,6 +31,10 @@ var _cd_fill: ColorRect
 var _chips: Control
 var _slots: Array[ColorRect] = []
 var _slot_labels: Array[Label] = []
+var _slot_keys: Array[String] = []
+var _slot_shorts: Array[String] = []
+var _ammo_text: Array = []
+var _shake_value: Label
 var _preset_option: OptionButton
 var _window_option: OptionButton
 var _resolution_option: OptionButton
@@ -60,26 +65,48 @@ func set_paused(value: bool) -> void:
 		_pause_root.visible = value
 
 
-## Builds the five slot chips. Safe to call more than once.
+## Builds the weapon chips: key, short name and ammo. Safe to call twice.
 func setup_weapons(entries: Array) -> void:
 	if _chips == null or not _slots.is_empty():
 		return
 	for i in entries.size():
 		var bg := ColorRect.new()
-		bg.position = Vector2(i * 102.0, 0.0)
-		bg.size = Vector2(96.0, 30.0)
+		bg.position = Vector2(i * 104.0, 0.0)
+		bg.size = Vector2(99.0, 30.0)
 		bg.color = SLOT_BG
 		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_chips.add_child(bg)
 		_slots.append(bg)
 
-		var label := _make_label("%s  %s" % [entries[i]["key"], entries[i]["short"]], 14)
-		label.position = Vector2(i * 102.0, 6.0)
-		label.size = Vector2(96.0, 20.0)
+		var label := _make_label("%s  %s" % [entries[i]["key"], entries[i]["short"]], 13)
+		label.position = Vector2(i * 104.0, 7.0)
+		label.size = Vector2(99.0, 20.0)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		label.add_theme_color_override("font_color", TEXT_DIM)
 		_chips.add_child(label)
 		_slot_labels.append(label)
+		_slot_keys.append(str(entries[i]["key"]))
+		_slot_shorts.append(str(entries[i]["short"]))
+	for i in _slots.size():
+		_slot_labels[i].text = _slot_text(i)
+
+
+## Ammo per slot, as short text: "4 / 6", "1 / 3", "-". Updated by weapons.
+func set_ammo_list(ammo: Array) -> void:
+	_ammo_text = ammo
+	for i in _slot_labels.size():
+		_slot_labels[i].text = _slot_text(i)
+
+
+func _slot_text(index: int) -> String:
+	if index < 0 or index >= _slot_keys.size():
+		return ""
+	var ammo := ""
+	if index < _ammo_text.size():
+		ammo = str(_ammo_text[index])
+	if ammo.is_empty() or ammo == "-":
+		return "%s  %s" % [_slot_keys[index], _slot_shorts[index]]
+	return "%s  %s  %s" % [_slot_keys[index], _slot_shorts[index], ammo]
 
 
 func set_weapon(index: int, weapon_name: String, key: String, info: String) -> void:
@@ -134,7 +161,7 @@ func _build() -> void:
 	_destroyed_label.position = Vector2(22.0, 44.0)
 	root.add_child(_destroyed_label)
 
-	var hint := _make_label("WASD move   Shift sprint   Space jump   1-5 weapon   Left click fire   G detonate   F reload   R reset map   Esc pause", 15)
+	var hint := _make_label("WASD move   Shift sprint   Space jump   1-7 weapon   Left click fire   G detonate   F reload   R reset map   Esc pause", 15)
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-480.0, -46.0)
 	hint.size = Vector2(960.0, 24.0)
@@ -168,10 +195,19 @@ func _build_weapon_ui(root: Control) -> void:
 	_chips = Control.new()
 	_chips.name = "Slots"
 	_chips.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_chips.position = Vector2(-534.0, -96.0)
-	_chips.size = Vector2(510.0, 32.0)
+	_chips.position = Vector2(-752.0, -96.0)
+	_chips.size = Vector2(728.0, 32.0)
 	_chips.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_chips)
+
+	var new_keys := _make_label("New weapons:   4 nuke   6 cluster bomb   7 grenade (bounces, 3 s fuse)", 13)
+	new_keys.name = "NewKeys"
+	new_keys.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	# Above the weapon card: at y -124 the card covered the end of the line.
+	new_keys.position = Vector2(-752.0, -232.0)
+	new_keys.size = Vector2(728.0, 20.0)
+	new_keys.add_theme_color_override("font_color", Color(0.95, 0.78, 0.52, 0.92))
+	root.add_child(new_keys)
 
 	_card = Control.new()
 	_card.name = "WeaponCard"
@@ -264,8 +300,8 @@ func _build_graphics_panel(parent: Control) -> void:
 	var panel := Control.new()
 	panel.name = "Graphics"
 	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.position = Vector2(-310.0, 60.0)
-	panel.size = Vector2(620.0, 214.0)
+	panel.position = Vector2(-310.0, 28.0)
+	panel.size = Vector2(620.0, 252.0)
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	parent.add_child(panel)
 
@@ -279,10 +315,10 @@ func _build_graphics_panel(parent: Control) -> void:
 	title.position = Vector2(20.0, 12.0)
 	panel.add_child(title)
 
-	_preset_option = _make_option(panel, "Preset", 54.0, GameSettings.PRESET_NAMES, GameSettings.preset)
+	_preset_option = _make_option(panel, "Preset", 50.0, GameSettings.PRESET_NAMES, GameSettings.preset)
 	_preset_option.item_selected.connect(_on_preset_selected)
 
-	_window_option = _make_option(panel, "Window mode", 96.0, ["Fullscreen", "Borderless", "Windowed"], GameSettings.window_mode)
+	_window_option = _make_option(panel, "Window mode", 92.0, ["Fullscreen", "Borderless", "Windowed"], GameSettings.window_mode)
 	_window_option.item_selected.connect(_on_window_selected)
 
 	var names: Array[String] = []
@@ -291,11 +327,34 @@ func _build_graphics_panel(parent: Control) -> void:
 	var index := GameSettings.RESOLUTIONS.find(GameSettings.resolution)
 	if index < 0:
 		index = 2
-	_resolution_option = _make_option(panel, "Resolution", 138.0, names, index)
+	_resolution_option = _make_option(panel, "Resolution", 134.0, names, index)
 	_resolution_option.item_selected.connect(_on_resolution_selected)
 
-	var hint := _make_label("Saved automatically. Esc to resume.", 14)
-	hint.position = Vector2(20.0, 182.0)
+	var shake_label := _make_label("Screen shake", 16)
+	shake_label.position = Vector2(20.0, 182.0)
+	shake_label.size = Vector2(180.0, 24.0)
+	panel.add_child(shake_label)
+
+	var slider := HSlider.new()
+	slider.name = "ShakeSlider"
+	slider.position = Vector2(200.0, 174.0)
+	slider.size = Vector2(330.0, 32.0)
+	slider.min_value = 0.0
+	slider.max_value = 100.0
+	slider.step = 1.0
+	slider.value = float(GameSettings.shake)
+	slider.mouse_filter = Control.MOUSE_FILTER_STOP
+	panel.add_child(slider)
+
+	_shake_value = _make_label("%d%%" % GameSettings.shake, 16)
+	_shake_value.position = Vector2(540.0, 182.0)
+	_shake_value.size = Vector2(60.0, 24.0)
+	_shake_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	panel.add_child(_shake_value)
+	slider.value_changed.connect(_on_shake_changed)
+
+	var hint := _make_label("Saved automatically. Shake 0 = off. Esc to resume.", 14)
+	hint.position = Vector2(20.0, 220.0)
 	hint.modulate = Color(1.0, 1.0, 1.0, 0.6)
 	panel.add_child(hint)
 
@@ -346,8 +405,8 @@ func _build_updates_panel(parent: Control) -> void:
 	var panel := Control.new()
 	panel.name = "Updates"
 	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.position = Vector2(-310.0, 286.0)
-	panel.size = Vector2(620.0, 150.0)
+	panel.position = Vector2(-310.0, 292.0)
+	panel.size = Vector2(620.0, 140.0)
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	parent.add_child(panel)
 
@@ -407,7 +466,7 @@ func _build_reset_panel(parent: Control) -> void:
 	var panel := Control.new()
 	panel.name = "Reset"
 	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.position = Vector2(-310.0, 448.0)
+	panel.position = Vector2(-310.0, 440.0)
 	panel.size = Vector2(620.0, 84.0)
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	parent.add_child(panel)
@@ -507,6 +566,13 @@ func _make_option(parent: Control, title: String, y: float, items: Array, select
 
 func _on_preset_selected(index: int) -> void:
 	GameSettings.set_preset(index, get_tree())
+
+
+func _on_shake_changed(value: float) -> void:
+	var amount := int(round(value))
+	GameSettings.set_shake(amount)
+	if _shake_value != null:
+		_shake_value.text = "%d%%" % amount
 
 
 func _on_window_selected(index: int) -> void:

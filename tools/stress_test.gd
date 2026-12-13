@@ -53,7 +53,7 @@ func _run() -> void:
 		await create_timer(0.20).timeout
 	# Cut the bases of four buildings so a lot of structure comes down.
 	for base in [Vector3(18.0, 2.0, 18.0), Vector3(26.0, 2.0, 30.0), Vector3(36.0, 2.0, 21.0), Vector3(47.0, 2.0, 37.0), Vector3(50.0, 2.0, 12.0)]:
-		var cut := world.destroy_cylinder(base, 1.6, 3.0, 1.0)
+		var cut := world.destroy_sphere(base, 2.4)
 		if debris != null and int(cut["count"]) > 0:
 			debris.call("spawn_rubble", cut["positions"], cut["materials"], base)
 		await create_timer(0.35).timeout

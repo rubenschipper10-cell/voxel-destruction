@@ -15,6 +15,9 @@ const RESOLUTIONS := [
 static var preset := 1
 static var window_mode := 0
 static var resolution := Vector2i(1920, 1080)
+## Screen shake strength, 0 to 100. 0 is off. 25 is the default: a hard cut
+## from what the game used before, so explosions never fight the mouse.
+static var shake := 25
 static var loaded := false
 
 
@@ -34,6 +37,7 @@ static func load_settings() -> void:
 	var res: Variant = cfg.get_value("graphics", "resolution", Vector2i(1920, 1080))
 	if res is Vector2i:
 		resolution = res
+	shake = clampi(int(cfg.get_value("graphics", "shake", 25)), 0, 100)
 
 
 static func save_settings() -> void:
@@ -41,6 +45,7 @@ static func save_settings() -> void:
 	cfg.set_value("graphics", "preset", preset)
 	cfg.set_value("graphics", "window_mode", window_mode)
 	cfg.set_value("graphics", "resolution", resolution)
+	cfg.set_value("graphics", "shake", shake)
 	cfg.save(PATH)
 
 
@@ -48,6 +53,11 @@ static func set_preset(value: int, tree: SceneTree) -> void:
 	preset = clampi(value, 0, 3)
 	save_settings()
 	apply_preset(tree)
+
+
+static func set_shake(value: int) -> void:
+	shake = clampi(value, 0, 100)
+	save_settings()
 
 
 static func set_window(mode: int, res: Vector2i) -> void:

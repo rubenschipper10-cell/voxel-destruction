@@ -1,14 +1,17 @@
 class_name WeaponSystem
 extends Node3D
 
-## The five weapons on keys 1-5. Every weapon removes real voxels and spawns
+## The seven weapons on keys 1-7. Every weapon removes real voxels and spawns
 ## real rubble. Cooldowns, ammo and the C4 charges live here; the HUD shows
-## the active weapon, its key, its cooldown and its ammo.
+## the active weapon, its key, its ammo, its cooldown and the seven slots.
+## 1 hammer, 2 rocket, 3 C4, 4 nuke, 5 sonic, 6 cluster bomb, 7 grenade.
 
 const PROJECTILE := preload("res://scripts/weapon/projectile.gd")
 const C4_CHARGE := preload("res://scripts/weapon/c4_charge.gd")
-const ORBITAL := preload("res://scripts/weapon/orbital_strike.gd")
 const SONIC := preload("res://scripts/weapon/sonic_wave.gd")
+const NUKE_STRIKE := preload("res://scripts/weapon/nuke_strike.gd")
+const CLUSTER_SHELL := preload("res://scripts/weapon/cluster_shell.gd")
+const GRENADE := preload("res://scripts/weapon/grenade.gd")
 
 const REST := Vector3(0.26, -0.20, -0.42)
 
@@ -26,8 +29,9 @@ const C4_RANGE := 6.0
 const C4_RADIUS := 1.9
 const C4_INTERVAL := 0.22
 
-const ORBITAL_COOLDOWN := 16.0
-const ORBITAL_RANGE := 80.0
+const NUKE_MAG := 3
+const NUKE_RELOAD := 8.0
+const NUKE_RANGE := 120.0
 
 const SONIC_COOLDOWN := 4.0
 const SONIC_RANGE := 24.0
@@ -35,19 +39,32 @@ const SONIC_RADIUS := 3.2
 const SONIC_DEPTH := 0.7
 const SONIC_GLASS := 6.0
 
+const CLUSTER_MAG := 3
+const CLUSTER_RELOAD := 5.0
+const CLUSTER_SPEED := 30.0
+
+const GRENADE_MAG := 6
+const GRENADE_RELOAD := 9.0
+const GRENADE_SPEED := 22.0
+
 const WEAPONS := [
 	{"name": "Hammer", "short": "Hammer", "key": "1", "cooldown": 0.0, "info": "No cooldown"},
 	{"name": "Rocket Launcher", "short": "Rocket", "key": "2", "cooldown": ROCKET_INTERVAL, "info": ""},
 	{"name": "C4", "short": "C4", "key": "3", "cooldown": C4_INTERVAL, "info": ""},
-	{"name": "Orbital Laser", "short": "Orbital", "key": "4", "cooldown": ORBITAL_COOLDOWN, "info": "Cooldown 16 s"},
+	{"name": "Nuke", "short": "Nuke", "key": "4", "cooldown": NUKE_RELOAD, "info": "3 shells, huge blast"},
 	{"name": "Sonic Gun", "short": "Sonic", "key": "5", "cooldown": SONIC_COOLDOWN, "info": "Cooldown 4 s"},
+	{"name": "Cluster Bomb", "short": "Cluster", "key": "6", "cooldown": CLUSTER_RELOAD, "info": "10 bomblets"},
+	{"name": "Grenade", "short": "Grenade", "key": "7", "cooldown": GRENADE_RELOAD, "info": "Bounces, 3 s fuse"},
 ]
+
+const MAG := [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG]
+const RELOAD_TIME := [0.0, ROCKET_RELOAD, 0.0, NUKE_RELOAD, 0.0, CLUSTER_RELOAD, GRENADE_RELOAD]
 
 var active := 0
 
-var _cooldowns: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0]
-var _rockets := ROCKET_MAG
-var _reload := 0.0
+var _cooldowns: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+var _reload_t: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+var _ammo: Array[int] = [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG]
 var _charges: Array[Node3D] = []
 var _swing := 0.0
 var _kick := 0.0
@@ -73,11 +90,15 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	for i in _cooldowns.size():
 		_cooldowns[i] = maxf(0.0, _cooldowns[i] - delta)
-	if _reload > 0.0:
-		_reload -= delta
-		if _reload <= 0.0:
-			_reload = 0.0
-			_rockets = ROCKET_MAG
+	for i in _reload_t.size():
+		if _reload_t[i] <= 0.0:
+			continue
+		_reload_t[i] = maxf(0.0, _reload_t[i] - delta)
+		if _reload_t[i] <= 0.0:
+			var mag := int(MAG[i])
+			if mag > 0 and _ammo[i] <= 0:
+				_ammo[i] = mag
+			_sync_hud()
 	_swing = maxf(0.0, _swing - delta)
 	_kick = move_toward(_kick, 0.0, delta * 5.0)
 	_animate_model()
@@ -91,7 +112,10 @@ func _process(delta: float) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	for i in WEAPONS.size():
-		if event.is_action_pressed("weapon_%d" % (i + 1)):
+		var action := "weapon_%d" % (i + 1)
+		if not InputMap.has_action(action):
+			continue
+		if event.is_action_pressed(action):
 			set_active(i)
 			get_viewport().set_input_as_handled()
 			return
@@ -124,7 +148,7 @@ func set_active(index: int) -> void:
 
 
 func fire() -> void:
-	if _cooldowns[active] > 0.0:
+	if _cooldowns[active] > 0.0 or _reload_t[active] > 0.0:
 		return
 	match active:
 		0:
@@ -134,13 +158,17 @@ func fire() -> void:
 		2:
 			_fire_c4()
 		3:
-			_fire_orbital()
+			_fire_nuke()
 		4:
 			_fire_sonic()
+		5:
+			_fire_cluster()
+		6:
+			_fire_grenade()
 	_sync_hud()
 
 
-## Clears placed C4, refills the rocket and drops every cooldown (RESET MAP).
+## Clears placed C4, refills every magazine and drops every cooldown (RESET MAP).
 func reset_all() -> void:
 	for charge in _charges:
 		if is_instance_valid(charge):
@@ -148,8 +176,9 @@ func reset_all() -> void:
 	_charges.clear()
 	for i in _cooldowns.size():
 		_cooldowns[i] = 0.0
-	_rockets = ROCKET_MAG
-	_reload = 0.0
+		_reload_t[i] = 0.0
+	for i in _ammo.size():
+		_ammo[i] = int(MAG[i])
 	if active != 0:
 		set_active(0)
 	_sync_hud()
@@ -165,6 +194,32 @@ func charge_positions() -> Array[Vector3]:
 		if is_instance_valid(charge):
 			out.append(charge.global_position)
 	return out
+
+
+func weapon_count() -> int:
+	return WEAPONS.size()
+
+
+func ammo_of(index: int) -> int:
+	if index < 0 or index >= _ammo.size():
+		return -1
+	return _ammo[index]
+
+
+func keys() -> Array[String]:
+	var out: Array[String] = []
+	for entry in WEAPONS:
+		out.append(str(entry["key"]))
+	return out
+
+
+func reload_left() -> float:
+	if _reload_t[active] > 0.0:
+		return _reload_t[active]
+	var longest := 0.0
+	for value in _reload_t:
+		longest = maxf(longest, value)
+	return longest
 
 
 # --- hammer ------------------------------------------------------------------
@@ -187,7 +242,6 @@ func _fire_hammer() -> void:
 		collider.call("prop_hit", point, forward, 1.0)
 		Sfx.play("hammer", point, 2.0)
 		FXUtil.sparks(scene, point, forward, 8, Color(1.0, 0.9, 0.7))
-		_shake(0.28)
 		return
 	var world := _world()
 	var debris := _debris()
@@ -197,26 +251,25 @@ func _fire_hammer() -> void:
 	if world != null:
 		var result := world.destroy_sphere(point, HAMMER_RADIUS)
 		if debris != null and int(result["count"]) > 0:
-			debris.spawn_rubble(result["positions"], result["materials"], point + forward)
-			debris.shockwave(point, 2.4, 7.0)
+			debris.call("spawn_rubble", result["positions"], result["materials"], point + forward)
+			debris.call("shockwave", point, 2.4, 7.0)
 	if hit_mat == VoxelMaterials.METAL:
 		FXUtil.sparks(scene, point, forward, 16, Color(1.0, 0.88, 0.55))
 	else:
 		FXUtil.sparks(scene, point, forward, 10)
 	Sfx.play("hammer", point, 1.0)
-	_shake(0.28)
 
 
 # --- rocket launcher ---------------------------------------------------------
 
 func _fire_rocket() -> void:
-	if _reload > 0.0:
+	if _reload_t[1] > 0.0:
 		return
-	if _rockets <= 0:
-		_start_reload()
+	if _ammo[1] <= 0:
+		_start_reload(1)
 		return
 	_cooldowns[1] = ROCKET_INTERVAL
-	_rockets -= 1
+	_ammo[1] -= 1
 	_kick = 1.0
 	var cam := _camera()
 	var scene := get_tree().current_scene
@@ -228,17 +281,25 @@ func _fire_rocket() -> void:
 	scene.add_child(ball)
 	ball.global_position = origin
 	ball.velocity = forward * ROCKET_SPEED
-	_shake(0.16)
 	_muzzle_flash(origin, forward)
 	Sfx.play("rocket", origin, -4.0, 1.3)
-	if _rockets <= 0:
-		_start_reload()
+	if _ammo[1] <= 0:
+		_start_reload(1)
 
 
-func _start_reload() -> void:
-	if active != 1 or _reload > 0.0 or _rockets >= ROCKET_MAG:
+func _start_reload(slot := -1) -> void:
+	var i := active if slot < 0 else slot
+	if i < 0 or i >= MAG.size():
 		return
-	_reload = ROCKET_RELOAD
+	var mag := int(MAG[i])
+	if mag <= 0 or _reload_t[i] > 0.0 or _ammo[i] >= mag:
+		return
+	var wait := float(RELOAD_TIME[i])
+	if wait <= 0.0:
+		_ammo[i] = mag
+	else:
+		_reload_t[i] = wait
+	_sync_hud()
 
 
 # --- C4 ----------------------------------------------------------------------
@@ -286,9 +347,9 @@ func detonate_c4() -> void:
 			var result := world.destroy_sphere(point, C4_RADIUS)
 			mats = result["materials"]
 			if debris != null and int(result["count"]) > 0:
-				debris.spawn_rubble(result["positions"], result["materials"], point)
+				debris.call("spawn_rubble", result["positions"], result["materials"], point)
 		if debris != null:
-			debris.shockwave(point, C4_RADIUS * 3.5, 13.0)
+			debris.call("shockwave", point, C4_RADIUS * 3.5, 13.0)
 		BlastFX.spawn(scene, point, "c4")
 		Sfx.play("c4", point, 3.0)
 		Sfx.for_materials(mats, point)
@@ -297,25 +358,33 @@ func detonate_c4() -> void:
 	_sync_hud()
 
 
-# --- orbital laser -----------------------------------------------------------
+# --- nuke --------------------------------------------------------------------
 
-func _fire_orbital() -> void:
+func _fire_nuke() -> void:
+	if _reload_t[3] > 0.0:
+		return
+	if _ammo[3] <= 0:
+		_start_reload(3)
+		return
 	var cam := _camera()
 	var scene := get_tree().current_scene
 	if cam == null or scene == null:
 		return
 	var eye := cam.global_position
 	var forward := -cam.global_basis.z
-	var hit := _ray(eye, eye + forward * ORBITAL_RANGE)
+	var hit := _ray(eye, eye + forward * NUKE_RANGE)
 	if hit.is_empty():
 		return
-	_cooldowns[3] = ORBITAL_COOLDOWN
-	var strike := ORBITAL.new()
+	_ammo[3] -= 1
+	_reload_t[3] = NUKE_RELOAD
+	_kick = 1.0
+	var point: Vector3 = hit["position"]
+	var strike := NUKE_STRIKE.new()
 	scene.add_child(strike)
-	strike.global_position = hit["position"]
-	strike.setup(hit["normal"])
-	_kick = 0.5
-	_sync_hud()
+	strike.global_position = point
+	strike.setup(point)
+	_muzzle_flash(eye + forward * 0.9, forward)
+	Sfx.play("rocket", eye + forward, -3.0, 0.55)
 
 
 # --- sonic gun ---------------------------------------------------------------
@@ -338,8 +407,8 @@ func _fire_sonic() -> void:
 	if world != null:
 		var result := world.destroy_disc(point, normal, SONIC_RADIUS, SONIC_DEPTH, SONIC_GLASS)
 		if debris != null and int(result["count"]) > 0:
-			debris.spawn_rubble(result["positions"], result["materials"], point + normal * 1.5)
-			debris.shockwave(point, 5.0, 6.0)
+			debris.call("spawn_rubble", result["positions"], result["materials"], point + normal * 1.5)
+			debris.call("shockwave", point, 5.0, 6.0)
 		Sfx.for_materials(result["materials"], point)
 	Sfx.play("sonic", point, 2.0)
 	_damage_props(point, SONIC_RADIUS * 1.8, 0.8)
@@ -348,7 +417,57 @@ func _fire_sonic() -> void:
 	scene.add_child(wave)
 	wave.global_position = point
 	wave.setup(normal)
-	_shake(0.18)
+
+
+# --- cluster bomb ------------------------------------------------------------
+
+func _fire_cluster() -> void:
+	if _reload_t[5] > 0.0:
+		return
+	if _ammo[5] <= 0:
+		_start_reload(5)
+		return
+	_ammo[5] -= 1
+	_reload_t[5] = CLUSTER_RELOAD
+	_kick = 1.0
+	var cam := _camera()
+	var scene := get_tree().current_scene
+	if cam == null or scene == null:
+		return
+	var forward := -cam.global_basis.z
+	var origin := cam.global_position + forward * 0.7 + cam.global_basis.x * 0.10 - cam.global_basis.y * 0.05
+	var shell := CLUSTER_SHELL.new()
+	scene.add_child(shell)
+	shell.global_position = origin
+	shell.velocity = forward * CLUSTER_SPEED
+	_muzzle_flash(origin, forward)
+	Sfx.play("rocket", origin, -6.0, 1.2)
+
+
+# --- grenade -----------------------------------------------------------------
+
+func _fire_grenade() -> void:
+	if _reload_t[6] > 0.0:
+		return
+	if _ammo[6] <= 0:
+		_start_reload(6)
+		return
+	_ammo[6] -= 1
+	_kick = 0.6
+	var cam := _camera()
+	var scene := get_tree().current_scene
+	if cam == null or scene == null:
+		return
+	var forward := -cam.global_basis.z
+	var origin := cam.global_position + forward * 0.55 + cam.global_basis.x * 0.08
+	var grenade := GRENADE.new()
+	scene.add_child(grenade)
+	grenade.global_position = origin
+	grenade.linear_velocity = forward * GRENADE_SPEED + Vector3.UP * 3.0
+	grenade.angular_velocity = Vector3(6.0, 2.0, 4.0)
+	Sfx.play("thud", origin, -5.0, 1.5)
+	if _ammo[6] <= 0:
+		_start_reload(6)
 
 
 # --- shared helpers ----------------------------------------------------------
@@ -375,12 +494,6 @@ func _damage_props(pos: Vector3, radius: float, power: float) -> void:
 	var props := get_tree().get_first_node_in_group("props")
 	if props != null:
 		props.call("damage", pos, radius, power)
-
-
-func _shake(amount: float) -> void:
-	var player := get_tree().get_first_node_in_group("player")
-	if player != null and player.has_method("add_trauma"):
-		player.add_trauma(amount)
 
 
 func _ignite_wood(pos: Vector3, radius: float) -> void:
@@ -420,23 +533,52 @@ func _sync_hud() -> void:
 	var data: Dictionary = WEAPONS[active]
 	_hud.set_weapon(active, data["name"], data["key"], _info_text())
 	_hud.set_cooldown(_cooldown_fraction())
+	if _hud.has_method("set_ammo_list"):
+		_hud.call("set_ammo_list", _ammo_texts())
+
+
+func _ammo_texts() -> Array[String]:
+	var out: Array[String] = []
+	for i in WEAPONS.size():
+		match i:
+			1, 3, 5, 6:
+				out.append("%d / %d" % [_ammo[i], int(MAG[i])])
+			2:
+				out.append("%d / %d" % [_charges.size(), C4_MAX])
+			_:
+				out.append("-")
+	return out
 
 
 func _info_text() -> String:
 	match active:
 		1:
-			if _reload > 0.0:
-				return "Reloading %.1f s" % _reload
-			return "Ammo %d / %d   (F to reload)" % [_rockets, ROCKET_MAG]
+			if _reload_t[1] > 0.0:
+				return "Reloading %.1f s" % _reload_t[1]
+			return "Ammo %d / %d   (F to reload)" % [_ammo[1], ROCKET_MAG]
 		2:
 			return "Charges %d / %d   (G to detonate)" % [_charges.size(), C4_MAX]
+		3:
+			if _reload_t[3] > 0.0:
+				return "Reloading %.1f s" % _reload_t[3]
+			return "Shells %d / %d   (huge blast)" % [_ammo[3], NUKE_MAG]
+		5:
+			if _reload_t[5] > 0.0:
+				return "Reloading %.1f s" % _reload_t[5]
+			return "Shells %d / %d   (10 bomblets)" % [_ammo[5], CLUSTER_MAG]
+		6:
+			if _reload_t[6] > 0.0:
+				return "Reloading %.1f s" % _reload_t[6]
+			return "Grenades %d / %d   (3 s fuse)" % [_ammo[6], GRENADE_MAG]
 		_:
-			return WEAPONS[active]["info"]
+			return str(WEAPONS[active]["info"])
 
 
 func _cooldown_fraction() -> float:
-	if active == 1 and _reload > 0.0:
-		return _reload / ROCKET_RELOAD
+	if _reload_t[active] > 0.0:
+		var wait := float(RELOAD_TIME[active])
+		if wait > 0.0:
+			return clampf(_reload_t[active] / wait, 0.0, 1.0)
 	var cd: float = WEAPONS[active]["cooldown"]
 	if cd <= 0.0:
 		return 0.0
@@ -450,9 +592,9 @@ func _animate_model() -> void:
 	rotation.x = _kick * 0.16
 	if _models.is_empty():
 		return
-	var model := _models[active]
 	if active != 0:
 		return
+	var model := _models[active]
 	var t := 1.0 - _swing / HAMMER_SWING
 	var swing := sin(clampf(t, 0.0, 1.0) * PI)
 	model.rotation.x = -swing * 0.85
@@ -503,8 +645,10 @@ func _build_models() -> void:
 	_build_hammer(_models[0])
 	_build_rocket(_models[1])
 	_build_c4(_models[2])
-	_build_designator(_models[3])
+	_build_nuke(_models[3])
 	_build_sonic(_models[4])
+	_build_cluster(_models[5])
+	_build_grenade(_models[6])
 	_models[active].visible = true
 
 
@@ -529,11 +673,15 @@ func _build_c4(model: Node3D) -> void:
 	_box(model, Vector3(0.09, 0.03, 0.04), Vector3(0.0, 0.13, -0.22), _accent)
 
 
-func _build_designator(model: Node3D) -> void:
-	_box(model, Vector3(0.07, 0.09, 0.36), Vector3(0.0, -0.02, -0.20), _metal)
-	_cylinder(model, 0.05, 0.05, Vector3(0.0, -0.02, -0.40), _glow_blue, Vector3(90.0, 0.0, 0.0))
-	_box(model, Vector3(0.11, 0.02, 0.10), Vector3(0.0, 0.04, -0.10), _accent)
-	_cylinder(model, 0.012, 0.16, Vector3(0.0, 0.10, -0.10), _dark, Vector3(0.0, 0.0, 0.0))
+## A fat launcher with a hazard band and a wide muzzle.
+func _build_nuke(model: Node3D) -> void:
+	_box(model, Vector3(0.22, 0.20, 0.46), Vector3(0.0, -0.01, -0.05), _metal)
+	_cylinder(model, 0.115, 0.34, Vector3(0.0, 0.01, -0.36), _dark, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, 0.125, 0.07, Vector3(0.0, 0.01, -0.54), _accent, Vector3(90.0, 0.0, 0.0))
+	_box(model, Vector3(0.08, 0.05, 0.22), Vector3(0.14, 0.07, -0.02), _accent, Vector3(0.0, 0.0, 12.0))
+	for i in 3:
+		_cylinder(model, 0.016, 0.12, Vector3(-0.06 + i * 0.06, 0.12, -0.30), _glow_red, Vector3(0.0, 0.0, 0.0))
+	_box(model, Vector3(0.10, 0.16, 0.12), Vector3(0.0, -0.16, 0.14), _metal, Vector3(-12.0, 0.0, 0.0))
 
 
 func _build_sonic(model: Node3D) -> void:
@@ -550,6 +698,36 @@ func _build_sonic(model: Node3D) -> void:
 	dish.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	model.add_child(dish)
 	_cylinder(model, 0.13, 0.02, Vector3(0.0, -0.02, -0.45), _glow_blue, Vector3(90.0, 0.0, 0.0))
+
+
+## A fat multi-tube pod for the cluster shells.
+func _build_cluster(model: Node3D) -> void:
+	_box(model, Vector3(0.24, 0.20, 0.30), Vector3(0.0, -0.01, -0.12), _metal)
+	for i in 3:
+		for j in 3:
+			if i == 1 and j == 1:
+				continue
+			_cylinder(model, 0.035, 0.20, Vector3(-0.07 + i * 0.07, -0.06 + j * 0.06, -0.34), _dark, Vector3(90.0, 0.0, 0.0))
+	_box(model, Vector3(0.20, 0.03, 0.06), Vector3(0.0, 0.09, -0.24), _accent)
+	_box(model, Vector3(0.08, 0.14, 0.11), Vector3(0.0, -0.15, 0.04), _metal, Vector3(-12.0, 0.0, 0.0))
+
+
+## A small round grenade held in the hand, with a bright pin ring.
+func _build_grenade(model: Node3D) -> void:
+	var shell := SphereMesh.new()
+	shell.radius = 0.075
+	shell.height = 0.15
+	shell.radial_segments = 12
+	shell.rings = 6
+	var ball := MeshInstance3D.new()
+	ball.mesh = shell
+	ball.material_override = _dark
+	ball.position = Vector3(0.0, -0.01, -0.30)
+	ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	model.add_child(ball)
+	_box(model, Vector3(0.045, 0.03, 0.045), Vector3(0.0, 0.07, -0.30), _metal)
+	_cylinder(model, 0.045, 0.012, Vector3(0.0, 0.095, -0.30), _accent, Vector3(0.0, 0.0, 0.0))
+	_box(model, Vector3(0.06, 0.05, 0.10), Vector3(0.0, -0.09, -0.22), _metal, Vector3(-18.0, 0.0, 0.0))
 
 
 func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:

@@ -10,7 +10,7 @@ extends Node3D
 const RATE := 22050
 const NAMES := [
 	"hammer", "rocket", "rocket_far", "c4", "c4_far", "barrel_blast", "barrel_blast_far",
-	"laser", "sonic", "collapse", "rubble", "rubble_heavy", "glass", "wood", "metal",
+	"sonic", "collapse", "rubble", "rubble_heavy", "glass", "wood", "metal",
 	"fire", "wind", "creak", "thud",
 ]
 const MIN_GAP := {
@@ -222,8 +222,6 @@ static func _make(name: String) -> AudioStreamWAV:
 			return _wav(_explosion(2.4, 1.45, 0.8, 1.6))
 		"barrel_blast_far":
 			return _wav(_explosion(3.2, 1.3, 0.2, 2.6))
-		"laser":
-			return _wav(_laser(0.75))
 		"sonic":
 			return _wav(_sonic(0.55))
 		"collapse":
@@ -328,16 +326,6 @@ static func _creak(seconds: float) -> PackedFloat32Array:
 	for i in out.size():
 		out[i] += grain[i] * 0.35
 	return _normalize(out, 0.8)
-
-
-static func _laser(seconds: float) -> PackedFloat32Array:
-	var out := _buf(seconds)
-	var phase := 0.0
-	for i in out.size():
-		var k := float(i) / float(out.size())
-		phase += TAU * lerpf(1700.0, 230.0, k) / RATE
-		out[i] = (sin(phase) * 0.8 + randf_range(-1.0, 1.0) * 0.22) * exp(-4.5 * k)
-	return _normalize(out, 0.9)
 
 
 static func _sonic(seconds: float) -> PackedFloat32Array:
