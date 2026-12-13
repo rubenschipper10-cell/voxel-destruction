@@ -26,11 +26,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/assets /tmp/src
-          fetch() { curl -fsSL --retry 5 --retry-delay 3 -A 'Mozilla/5.0 (X11; Linux x86_64)' "$1" -o "$2"; }
-          fetch 'https://tmpfiles.org/dl/wXA1SB9wwgqe/voxeldestruction.exe' /tmp/assets/VoxelDestruction.exe
-          fetch 'https://tmpfiles.org/dl/w2A4SD9sAylJ/voxel-destruction-v0.7.1-win.zip' /tmp/assets/voxel-destruction-v0.7.1-win.zip
-          fetch 'https://tmpfiles.org/dl/wmAGS09yAtZe/version.json' /tmp/assets/version.json
-          fetch 'https://tmpfiles.org/dl/w2AgSz9wAgnm/source-v0.7.1.tar.xz' /tmp/assets/voxel-destruction-0.7.1.tar.xz
+          fetch() {
+            local page url
+            page=$(curl -fsSL --retry 5 --retry-delay 3 -A 'Mozilla/5.0 (X11; Linux x86_64)' "$1")
+            url=$(printf '%s' "$page" | grep -oE 'https://tmpfiles.org/dl/[^"< ]+' | head -1)
+            test -n "$url"
+            curl -fsSL --retry 5 --retry-delay 3 -A 'Mozilla/5.0 (X11; Linux x86_64)' "$url" -o "$2"
+          }
+          fetch 'https://tmpfiles.org/wXA1SB9wwgqe/voxeldestruction.exe' /tmp/assets/VoxelDestruction.exe
+          fetch 'https://tmpfiles.org/w2A4SD9sAylJ/voxel-destruction-v0.7.1-win.zip' /tmp/assets/voxel-destruction-v0.7.1-win.zip
+          fetch 'https://tmpfiles.org/wmAGS09yAtZe/version.json' /tmp/assets/version.json
+          fetch 'https://tmpfiles.org/w2AgSz9wAgnm/source-v0.7.1.tar.xz' /tmp/assets/voxel-destruction-0.7.1.tar.xz
           test "$(stat -c%s /tmp/assets/VoxelDestruction.exe)" = '104682856'
           test "$(stat -c%s /tmp/assets/voxel-destruction-v0.7.1-win.zip)" = '37543776'
           test "$(stat -c%s /tmp/assets/voxel-destruction-0.7.1.tar.xz)" = '302888'
