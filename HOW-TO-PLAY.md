@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.6.0. You need Windows 10 or 11, 64-bit. The game is one file, 100 MB.
+Version 0.7.0. You need Windows 10 or 11, 64-bit. The game is one file, 100 MB.
 
 ## Step 1 - Download the one file
 
@@ -40,17 +40,27 @@ to any folder you like.
 | 5 | Sonic gun |
 | Left click | use the active weapon |
 | G | detonate all C4 charges |
-| R | reload the rocket launcher |
+| F | reload the rocket launcher |
+| R | reset the map |
 | Esc | pause and free the mouse |
+| Esc, then RESET MAP | put the whole map back |
 | Esc, then GRAPHICS | preset, window mode and resolution |
 | Esc, then UPDATES | check for updates |
 | Click | play again |
 | Alt+F4 | quit |
 
+### Reset the map
+
+Press **R**, or press Esc and click **RESET MAP**. Every cell comes back, all
+debris and fire go, every prop stands where it started, the goal goes to 0 and
+you go back to the start point. It takes about 0.2 s and the screen does not
+reload.
+
 ### Goal
 
 The corner shows how much of the block you have destroyed and how many fuel
-tanks are left. Blow up every fuel tank, or take the whole block apart.
+tanks are left. Blow up every fuel tank, or take the whole block apart. The
+percent counts only the parts that can come down, so 100% is possible.
 
 ### Graphics
 
@@ -63,16 +73,20 @@ slow, pick MEDIUM or LOW.
 
 ### Destruction
 
-Walls and floors need support. When a hit removes the support, the part
-above breaks off and falls in slabs. Big falls can bring a building down
-and can knock over what stands next to it. Wood burns and spreads fire.
-Gas barrels fly away and explode.
+Walls and floors need support. When a hit removes the support, the part above
+sags for a moment, drops grit and leans towards the hole. Then it falls as
+slabs that keep the shape they broke off with.
+
+Rubble breaks again when it lands hard. A piece that stops lies flat and stays
+put, so heaps stack. Concrete falls fast and thuds. Wood tumbles and slides.
+Glass breaks into many small shards. Wood burns and spreads fire. Gas barrels
+fly away and blow up.
 
 ### The five weapons
 
 1. **Hammer** - a short, heavy swing. It knocks a small bite out of the
    nearest wall. No cooldown.
-2. **Rocket launcher** - an explosive ball. Six rockets in the drum. Press R
+2. **Rocket launcher** - an explosive ball. Six rockets in the drum. Press F
    to reload.
 3. **C4** - stick up to eight charges on walls, floors or ceilings. Each
    charge blinks red and has a wire. Press G to blow them all at once.
@@ -87,12 +101,19 @@ or charges and its cooldown bar. The five slots sit below the card.
 ## If something does not work
 
 - **The window opens and closes at once.** Check that the file is a complete
-  download of 104,573,280 bytes. Download it again if it is smaller.
+  download of 104,676,856 bytes. Download it again if it is smaller.
 - **The game starts but the screen is black.** Your graphics card needs
   Vulkan. Update your graphics driver.
-- **The game is slow.** Press Esc and pick a lower preset in GRAPHICS.
+- **The game is slow.** Press Esc and pick a lower preset in GRAPHICS. If the
+  rubble gets heavy, press R to clear the map.
+- **No sound.** Check the Windows volume mixer. The game starts the wind and
+  fire loops at a low volume.
 
 ## Technical details
 
 Godot 4.8-stable, Windows x86_64, Forward+ renderer (Vulkan).
 The exported exe has the game data inside it, so it runs alone.
+
+Two blast recordings are public domain and come from Wikimedia Commons:
+`Explosion-LS100155.ogg` and `Explosion 10.ogg`. All other sounds are made in
+code.

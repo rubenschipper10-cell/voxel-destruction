@@ -1,0 +1,52 @@
+[gd_scene load_steps=13 format=3]
+
+[ext_resource type="Script" path="res://scripts/game.gd" id="1_game"]
+[ext_resource type="Script" path="res://scripts/world/lighting.gd" id="2_lighting"]
+[ext_resource type="Script" path="res://scripts/world/voxel_world.gd" id="3_world"]
+[ext_resource type="Script" path="res://scripts/debris/debris_manager.gd" id="4_debris"]
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="5_player"]
+[ext_resource type="Script" path="res://scripts/ui/hud.gd" id="6_hud"]
+[ext_resource type="Script" path="res://scripts/world/collapse_manager.gd" id="7_collapse"]
+[ext_resource type="Script" path="res://scripts/fx/fire_system.gd" id="8_fire"]
+[ext_resource type="Script" path="res://scripts/ui/post_fx.gd" id="9_post"]
+[ext_resource type="Script" path="res://scripts/core/updater.gd" id="10_updater"]
+[ext_resource type="Script" path="res://scripts/props/prop_manager.gd" id="11_props"]
+[ext_resource type="Script" path="res://scripts/audio/sfx.gd" id="12_sfx"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_game")
+
+[node name="Lighting" type="Node3D" parent="."]
+script = ExtResource("2_lighting")
+
+[node name="VoxelWorld" type="Node3D" parent="."]
+script = ExtResource("3_world")
+
+[node name="Debris" type="Node3D" parent="."]
+script = ExtResource("4_debris")
+
+[node name="Player" parent="." instance=ExtResource("5_player")]
+transform = Transform3D(-1, 0, 0, 0, 1, 0, 0, 0, -1, 18, 1.2, 8)
+
+[node name="HUD" type="CanvasLayer" parent="."]
+layer = 2
+script = ExtResource("6_hud")
+
+[node name="PostFX" type="CanvasLayer" parent="."]
+layer = 1
+script = ExtResource("9_post")
+
+[node name="Collapse" type="Node" parent="."]
+script = ExtResource("7_collapse")
+
+[node name="Fire" type="Node3D" parent="."]
+script = ExtResource("8_fire")
+
+[node name="Updater" type="Node" parent="."]
+script = ExtResource("10_updater")
+
+[node name="Props" type="Node3D" parent="."]
+script = ExtResource("11_props")
+
+[node name="Sfx" type="Node3D" parent="."]
+script = ExtResource("12_sfx")
