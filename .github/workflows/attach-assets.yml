@@ -1,0 +1,40 @@
+name: v0.10.0 assets
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: contains(github.event.head_commit.message, 'v0.10.0 assets')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: fetch and verify
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o VoxelDestruction.exe 'https://tmpfiles.org/dl/wEAmSmSCVs7E/voxeldestruction.exe'
+          curl -fsSL --retry 3 -o voxel-destruction-v0.10.0-win.zip 'https://tmpfiles.org/dl/wEALSES7Uj1C/voxel-destruction-v0.10.0-win.zip'
+          curl -fsSL --retry 3 -o version.json 'https://tmpfiles.org/dl/wBAeSNSOU99g/version.json'
+          curl -fsSL --retry 3 -o voxel-destruction-0.10.0.tar.gz 'https://tmpfiles.org/dl/wwAgSxScLAQj/source3.tar.gz'
+          echo '2972d29c90dd1b8e3108485e569456a2  VoxelDestruction.exe' | md5sum -c -
+          echo '4bc9d2347496002025e7e88ae69f4333  voxel-destruction-v0.10.0-win.zip' | md5sum -c -
+          echo 'a81ddfb39fe32fd61a0e66e9d5b43eb0  version.json' | md5sum -c -
+          echo '9ce3506bc1c74ac727314d32748667e9  voxel-destruction-0.10.0.tar.gz' | md5sum -c -
+      - name: source
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/src source
+          tar -xzf voxel-destruction-0.10.0.tar.gz -C /tmp/src
+          rsync -a --delete --exclude=.git --exclude=.github --exclude=source /tmp/src/ ./
+          cp voxel-destruction-0.10.0.tar.gz source/
+          git config user.name 'release bot'
+          git config user.email 'actions@github.com'
+          git add -A
+          git commit -m 'v0.10.0 source' || true
+          git push
+      - name: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v0.10.0 --latest --title 'v0.10.0 - destruction rework' --notes 'A cut now fails the structure in the same frame (614 ms to 13-20 ms), pieces carry blast weight and break the floor below, and the debris sound stops 1.25 s after the last impact. Nuke p95 51.0 to 27.5 ms, house p95 6.94 to 7.14 ms, tanker worst 41.4 to 19.3 ms. The blast look, lighting, materials, grade and the other sounds are unchanged. Files: VoxelDestruction.exe, the zip, version.json and the source tar.' VoxelDestruction.exe voxel-destruction-v0.10.0-win.zip version.json voxel-destruction-0.10.0.tar.gz
