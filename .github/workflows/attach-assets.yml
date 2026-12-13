@@ -52,7 +52,7 @@ jobs:
           test "$(stat -c%s /tmp/assets/VoxelDestruction.exe)" = "$EXE_SIZE"
           test "$(stat -c%s "/tmp/assets/$TAR_NAME")" = "$TAR_SIZE"
           md5sum /tmp/assets/VoxelDestruction.exe
-          test "$(md5sum /tmp/assets/VoxelDestruction.exe | cut -d' ' -f1)" = "eeee06d787f7691b5c8f3e23303405f19"
+          test "$(md5sum /tmp/assets/VoxelDestruction.exe | cut -d' ' -f1)" = "eee06d787f7691b5c8f3e23303405f19"
           echo "exe checksum ok"
 
       - name: Add the source as loose files
