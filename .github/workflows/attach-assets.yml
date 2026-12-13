@@ -1,0 +1,31 @@
+name: attach release assets
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/attach-assets.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the game zip
+        run: curl -L --fail --retry 3 -o game.zip "https://tmpfiles.org/dl/w1ATS0ynlkDp/voxel-destruction-v0.6.0-win.zip"
+
+      - name: Download version.json
+        run: curl -L --fail --retry 3 -o version.json "https://tmpfiles.org/dl/waA1STyUlGZW/version.json"
+
+      - name: Check both files
+        run: |
+          ls -l game.zip version.json
+          test "$(stat -c%s game.zip)" = "37438900"
+          grep -q '"version": "0.6.0"' version.json
+
+      - name: Attach them to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload v0.6.0 "game.zip#voxel-destruction-v0.6.0-win.zip" version.json --repo rubenschipper10-cell/voxel-destruction --clobber
