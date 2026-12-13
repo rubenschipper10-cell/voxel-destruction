@@ -2,8 +2,14 @@
 
 Voxel Destruction v0.6.0, made with Godot 4.8-stable.
 
-The full project is in the v0.6.0 release, in the source archive asset.
-Unpack it and open `project.godot` in Godot 4.8.
+The project source is in this repo: [`source/voxel-destruction-0.6.0.tar.xz`](source/voxel-destruction-0.6.0.tar.xz).
+The same archive is attached to the v0.6.0 release.
+
+Unpack it and open `project.godot` in Godot 4.8:
+
+```
+tar -xJf source/voxel-destruction-0.6.0.tar.xz
+```
 
 Headless checks:
 
