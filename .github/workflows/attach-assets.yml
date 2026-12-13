@@ -20,7 +20,6 @@ jobs:
           UA="Mozilla/5.0 (X11; Linux x86_64)"
           page=$(curl -sL -A "$UA" https://tmpfiles.org/waA1STyUlGZW/version.json)
           url=$(printf '%s' "$page" | grep -oE 'https://tmpfiles\.org/dl/[^"< ]+version\.json' | head -1)
-          echo "json url: $url"
           curl -L --fail -A "$UA" -o version.json "$url"
           cat version.json
           grep -q '"version": "0.6.0"' version.json
@@ -31,12 +30,13 @@ jobs:
           UA="Mozilla/5.0 (X11; Linux x86_64)"
           page=$(curl -sL -A "$UA" https://tmpfiles.org/w1ATS0ynlkDp/voxel-destruction-v0.6.0-win.zip)
           url=$(printf '%s' "$page" | grep -oE 'https://tmpfiles\.org/dl/[^"< ]+\.zip' | head -1)
-          echo "zip url: $url"
-          curl -L --fail -A "$UA" -o game.zip "$url"
-          ls -l game.zip
-          test "$(stat -c%s game.zip)" = "37438900"
+          curl -L --fail -A "$UA" -o voxel-destruction-v0.6.0-win.zip "$url"
+          ls -l voxel-destruction-v0.6.0-win.zip
+          test "$(stat -c%s voxel-destruction-v0.6.0-win.zip)" = "37438900"
 
       - name: Attach to the v0.6.0 release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload v0.6.0 "game.zip#voxel-destruction-v0.6.0-win.zip" version.json --repo rubenschipper10-cell/voxel-destruction --clobber
+        run: |
+          gh release delete-asset v0.6.0 game.zip --repo rubenschipper10-cell/voxel-destruction --yes || true
+          gh release upload v0.6.0 voxel-destruction-v0.6.0-win.zip version.json --repo rubenschipper10-cell/voxel-destruction --clobber
