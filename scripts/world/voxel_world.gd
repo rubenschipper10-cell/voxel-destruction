@@ -566,6 +566,109 @@ func destroy_disc(center: Vector3, normal: Vector3, radius: float, depth: float,
 	return _result(positions, materials)
 
 
+## One hammer hit: a short cone that digs into the surface, plus thin cracks
+## that run out from the contact point. All in one pass, so one hit is one
+## small region and the cracks never become a wide bowl.
+func destroy_impact(center: Vector3, normal: Vector3, radius: float, depth: float, chips := 5) -> Dictionary:
+	var positions: Array[Vector3] = []
+	var materials := PackedByteArray()
+	var n := normal.normalized() if normal.length_squared() > 0.0001 else Vector3.UP
+	var reach := radius * 2.3 + maxf(depth, 0.0) + 1.0
+	var min_x := maxi(0, int(floor((center.x - reach) / CELL)))
+	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((center.x + reach) / CELL)))
+	var min_y := maxi(0, int(floor((center.y - reach) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + reach) / CELL)))
+	var min_z := maxi(0, int(floor((center.z - reach) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + reach) / CELL)))
+	var tangent := n.cross(Vector3.UP)
+	if tangent.length_squared() < 0.001:
+		tangent = n.cross(Vector3.RIGHT)
+	tangent = tangent.normalized()
+	var bitangent := n.cross(tangent).normalized()
+	var crack_root := maxf(radius * 1.05, 0.01)
+	var crack_tip := radius * 2.1
+
+	for gz in range(min_z, max_z + 1):
+		for gy in range(min_y, max_y + 1):
+			for gx in range(min_x, max_x + 1):
+				var mat := cell_material(gx, gy, gz)
+				if mat == 0:
+					continue
+				var off := _cell_pos(gx, gy, gz) - center
+				var along := off.dot(n)
+				if along > 0.25 or along < -depth:
+					continue
+				var perp_sq := maxf(0.0, off.length_squared() - along * along)
+				var take := false
+				if along >= -depth:
+					var t := clampf((along + depth) / maxf(depth, 0.01), 0.0, 1.0)
+					var cone := radius * (0.30 + 0.70 * t)
+					if perp_sq <= cone * cone:
+						take = true
+				if not take and absf(along) <= 0.22 and perp_sq >= crack_root * crack_root and perp_sq <= crack_tip * crack_tip:
+					var ang := atan2(off.dot(bitangent), off.dot(tangent))
+					for i in chips:
+						var target := TAU * float(i) / float(maxi(chips, 1))
+						if absf(wrapf(ang - target, -PI, PI)) < 0.11:
+							take = true
+							break
+				if take:
+					_take_cell(gx, gy, gz, positions, materials)
+	return _result(positions, materials)
+
+
+## Thin lines of force. The sonic gun sends one long line and the grenade
+## sends a ring of short shrapnel lines. Glass near any line shatters even if
+## the line itself goes past it.
+func destroy_lines(center: Vector3, directions: Array[Vector3], length: float, radius: float, glass_radius: float, budget := 700) -> Dictionary:
+	var positions: Array[Vector3] = []
+	var materials := PackedByteArray()
+	var dirs: Array[Vector3] = []
+	for d in directions:
+		if d.length_squared() > 0.0001:
+			dirs.append(d.normalized())
+	if dirs.is_empty() or length <= 0.0 or radius <= 0.0:
+		return _result(positions, materials)
+	var reach := maxf(length, glass_radius) + 1.0
+	var min_x := maxi(0, int(floor((center.x - reach) / CELL)))
+	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((center.x + reach) / CELL)))
+	var min_y := maxi(0, int(floor((center.y - reach) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + reach) / CELL)))
+	var min_z := maxi(0, int(floor((center.z - reach) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + reach) / CELL)))
+	var radius_sq := radius * radius
+	var glass_sq := glass_radius * glass_radius
+
+	for gz in range(min_z, max_z + 1):
+		if positions.size() >= budget:
+			break
+		for gy in range(min_y, max_y + 1):
+			if positions.size() >= budget:
+				break
+			for gx in range(min_x, max_x + 1):
+				if positions.size() >= budget:
+					break
+				var mat := cell_material(gx, gy, gz)
+				if mat == 0:
+					continue
+				var off := _cell_pos(gx, gy, gz) - center
+				var take := false
+				for d in dirs:
+					var along := off.dot(d)
+					if along < -radius or along > length:
+						continue
+					var perp_sq := maxf(0.0, off.length_squared() - along * along)
+					if perp_sq <= radius_sq:
+						take = true
+						break
+					if mat == VoxelMaterials.GLASS and perp_sq <= glass_sq:
+						take = true
+						break
+				if take:
+					_take_cell(gx, gy, gz, positions, materials)
+	return _result(positions, materials)
+
+
 ## Recomputes support near a box, takes the cells that now hang too far and
 ## returns them grouped as falling chunks. Used by the collapse manager.
 func collapse_box(box: AABB, max_cells: int) -> Dictionary:

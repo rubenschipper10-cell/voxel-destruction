@@ -84,13 +84,16 @@ func explode_prop(prop: PropBody) -> void:
 	if _world != null:
 		var result := _world.destroy_sphere(pos, radius)
 		if _debris != null and int(result["count"]) > 0:
-			_debris.call("spawn_rubble", result["positions"], result["materials"], pos)
+			_debris.call("spawn_rubble", result["positions"], result["materials"], pos, clampf(radius / 2.0, 1.0, 2.6))
 	if _debris != null:
 		_debris.call("shockwave", pos, radius * 3.0, 12.0)
 	if _fire != null:
 		_fire.call("ignite", pos, radius)
 	BlastFX.spawn(get_tree().current_scene, pos, "tanker" if prop.kind == "tanker" else "c4")
 	Sfx.play("c4" if prop.kind == "tanker" else "rocket", pos, 3.0, 0.9 if prop.kind == "tanker" else 1.1)
+	# A barrel or tanker sets off what stands next to it too, so a row of
+	# barrels goes up as a chain instead of one lonely hole.
+	damage(pos, radius * 2.0, 1.4)
 
 
 ## Puts every prop back where it started, standing still and not burning.

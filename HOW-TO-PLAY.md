@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.9.0. You need Windows 10 or 11, 64-bit. The game is one file, 105 MB.
+Version 0.11.0. You need Windows 10 or 11, 64-bit. The game is one file, 105 MB.
 
 ## Step 1 - Download the one file
 
@@ -87,29 +87,45 @@ fly away and blow up.
 
 ### The seven weapons
 
-1. **Hammer** - a short, heavy swing. It knocks a small bite out of the
-   nearest wall. No cooldown. It does not shake the view.
-2. **Rocket launcher** - an explosive ball. Six rockets in the drum. Press F
-   to reload. Firing it does not shake the view.
-3. **C4** - stick up to eight charges on walls, floors or ceilings. Each
-   charge blinks red and has a wire. Press G to blow them all at once.
-4. **Nuke** - three shells. It takes a big bite out of the block in about
-   1.5 s, then sends up a mushroom cloud. Reload is 8 s. Stand back.
-5. **Sonic gun** - a wide, flat wave. It shatters glass and breaks a face
-   without a deep crater. Cooldown is 4 s.
-6. **Cluster bomb** - a shell that bursts in the air and drops ten small
-   bombs over a wide area. Three shells, 5 s reload.
-7. **Grenade** - throw it, it bounces off walls, and it blows after 3 s or on
-   a hard hit. Six grenades.
+1. **Hammer** - a short, heavy swing with a 0.36 s rhythm. It digs 0.70 m in
+   at the point of contact, throws five cracks out, and each hit on the same
+   spot goes 0.25 m deeper (1.50 m maximum). The third hit breaks the piece
+   behind it loose. No blast and no fire. It can shake the view.
+2. **Rocket launcher** - a fast round at 42 m/s with a smoke trail. It punches
+   a narrow hole in the face, then blows 1.15 m behind it, so the far side of a
+   wall breaks outward. Six rockets, 0.95 s between shots. Press F to reload.
+3. **C4** - stick up to eight charges on any surface. Each charge blinks red
+   and has a wire. Press G to blow them all at once. The cut is flat and wide:
+   3.2 m across and only 0.55 m deep, so a wall falls as a panel.
+4. **Nuke** - three shells. It crushes the middle, sends a wave out to 13.5 m
+   over about 1.5 s, then starts fires in rings out to 13 m, under a mushroom
+   cloud. Reload is 8 s. Stand back.
+5. **Sonic gun** - a tight line of force, 0.55 m wide and 26 m long, with a
+   2.6 m crack band where it lands. It shatters glass up to 5 m off the line
+   and pushes loose pieces. Recharge is 3.5 s.
+6. **Cluster bomb** - the shell climbs and opens in the air about 8 m up,
+   then twelve bomblets spread over the street, each with its own small blast.
+   Three shells, 5 s reload.
+7. **Grenade** - throw it, it bounces off walls, and it blows after 1.8 s or on
+   a hard hit. The blast is small, but ten fast shrapnel lines cut 4.2 m
+   through thin walls and glass. Six grenades.
 
 The bottom right of the screen shows every weapon with its key and ammo. The
-active weapon, its full ammo and its cooldown bar sit above that list.
+active weapon, its name, its state (ready, reloading, charges, depth on the
+hammer) and its cooldown bar sit above that list.
 
 ### Screen shake
 
-The Esc panel has a **SHAKE** slider from 0 to 100. The default is 25, which
-is already a big cut from older versions. Drag it to 0 to stop the camera
-from moving at all. The setting is saved with the graphics settings.
+The Esc panel has a **SHAKE** slider from 0 to 100. The default is 25: at that
+setting a nuke at point blank moves the camera about 7 cm and turns it about
+0.3 degrees, a soft kick. A rocket is about 3 cm. Drag it to 0 to stop the
+camera from moving at all; recoil still kicks the aim. At 100 the same nuke
+moves up to about 29 cm, with the turn capped at 0.69 degrees. The setting is
+saved with the graphics settings and comes back next time.
+
+Blasts, hammer hits, heavy landings and the nuke all feed the shake. Distance
+cuts it with a cubic falloff and nothing past 18 m shakes the view (60 m for
+the nuke).
 
 ### Support and rubble
 
@@ -125,7 +141,7 @@ heap, so a big battle does not slow the game down.
 ## If something does not work
 
 - **The window opens and closes at once.** Check that the file is a complete
-  download of 104,739,344 bytes. Download it again if it is smaller.
+  download of 104,760,824 bytes. Download it again if it is smaller.
 - **The game starts but the screen is black.** Your graphics card needs
   Vulkan. Update your graphics driver.
 - **The game is slow.** Press Esc and pick a lower preset in GRAPHICS. If the

@@ -30,8 +30,6 @@ var _inst_cell := PackedInt32Array()
 var _tile_bodies: Array[StaticBody3D] = []
 var _dirty_tiles := {}
 var _damaged_tiles := {}
-var _flush_tick := 0
-var _flush_phase := 0
 
 
 func setup(index: Vector2i, cell_data: PackedByteArray) -> void:
@@ -39,7 +37,6 @@ func setup(index: Vector2i, cell_data: PackedByteArray) -> void:
 	cells = cell_data
 	_initial = cell_data.duplicate()
 	name = "Chunk_%d_%d" % [index.x, index.y]
-	_flush_phase = (index.x * 2 + index.y) % 4
 	position = Vector3(index.x * SIZE.x * CELL, 0.0, index.y * SIZE.z * CELL)
 	_build_visuals()
 	_build_collision()
@@ -231,18 +228,36 @@ func _mark_tile_dirty(lx: int, ly: int, lz: int) -> void:
 	_damaged_tiles[tile] = true
 
 
-## Rebuilds the dirty collision tiles with a per-frame budget, so a full
-## building collapse cannot lock the frame.
+## Rebuilds the dirty collision tiles inside a small time budget every frame.
+## A nuke can dirty hundreds of tiles; at one tile every four frames the old
+## colliders stayed for seconds and pieces rested on walls that were already
+## gone. Now the colliders catch up with the picture in about a second.
+const FLUSH_BUDGET_USEC := 250
+const FLUSH_MAX_TILES := 1
+## A ragged crater tile can cost tens of milliseconds to merge into boxes. Do
+## not build the next tile straight after one of those: the colliders catch up
+## a little later, but the frame does not stutter again and again.
+const FLUSH_SLOW_USEC := 3000
+const FLUSH_SLOW_HOLD := 10
+var _flush_hold := 0
+
 func _process(_delta: float) -> void:
 	if _dirty_tiles.is_empty():
 		return
-	_flush_tick += 1
-	if _flush_tick % 4 != _flush_phase:
+	if _flush_hold > 0:
+		_flush_hold -= 1
 		return
-	for tile in _dirty_tiles.keys():
+	var started := Time.get_ticks_usec()
+	var done := 0
+	while not _dirty_tiles.is_empty() and done < FLUSH_MAX_TILES:
+		if Time.get_ticks_usec() - started > FLUSH_BUDGET_USEC:
+			break
+		var tile: int = _dirty_tiles.keys()[0]
 		_dirty_tiles.erase(tile)
 		_rebuild_tile(tile)
-		break
+		done += 1
+	if Time.get_ticks_usec() - started > FLUSH_SLOW_USEC:
+		_flush_hold = FLUSH_SLOW_HOLD
 
 
 ## Rebuilds the collision boxes of one tile with a greedy box merge.

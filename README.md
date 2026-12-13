@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.9.0
+# Voxel Destruction — v0.11.0
 
 A first-person voxel city block that you can take apart. The city, the props
 and most sounds are made from code. The blast sound uses two public-domain
@@ -19,22 +19,61 @@ Windows may show "Windows protected your PC". Click **More info**, then
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
 
-## What is in the game (v0.9.0)
+## The seven weapons in v0.11.0
 
-The world, the materials, the grade and the sound are the same as v0.8.0.
-This release reworks every explosion; the list below is the game as it stands.
+Every weapon now has its own damage shape, reach, speed and power. These are
+the numbers in the code (`scripts/weapon/weapon_system.gd`) and the result of
+one smoke run on the same test wall. One cell is 0.4 m.
 
-- **Screen shake is cut hard.** Travel is one third of the old value and it
-  fades three times faster. The hammer and the rocket do not shake the view at
-  all, and a blast farther away than 18 m does nothing. There is a new
-  **SHAKE** slider in the Esc panel (0 to 100, default 25). At 0 the camera
-  does not move, ever.
+| Key | Weapon | Damage shape | Reach and depth | Speed and timing | Power |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Hammer | Small focused cone at the contact point, five thin cracks running out. No blast, no fire. | 2.9 m reach; 0.70 m deep on the first hit, +0.25 m per hit on the same spot, 1.50 m maximum | 0.36 s per swing | A small bite; the third hit on one spot breaks the piece behind it loose. |
+| 2 | Rocket | A narrow punch into the face, then a 2.6 m blast 1.15 m behind it, so the far side breaks outward. Smoke trail. | 42 m/s, 7 s flight; 18 m shake range | 0.95 s between shots; F reloads in 1.1 s | 228 cells in the test; a 6 m wide hole through a wall. |
+| 3 | C4 | Flat, wide panel cut along the surface: 3.2 m across, only 0.55 m deep. | Sticks anywhere within 6 m; falls and sticks again if the wall goes | 0.22 s between charges; G blows all of them in one frame | 214 cells for three charges; walls fall as panels. |
+| 4 | Nuke | Staged: a hard crush in the middle, then eight rings out to 13.5 m, then heat fires in rings to 13 m. | 120 m aim range; 60 m shake range | 17 stages over about 1.5 s; 3 shells, 8 s reload | About 2,900 cells and a burning block. |
+| 5 | Sonic | One tight line of force 0.55 m wide, plus a 2.6 m crack band where it hits. Glass shatters up to 5 m off the line. | 26 m; the line drills through what it meets | 3.5 s recharge | 108 cells; a band, not a crater. |
+| 6 | Cluster | Opens in the air about 8 m up, then 12 bomblets spread over the street, each with a 1.3 m blast. | Burst 1.25 s after launch; bomblets spread 5.5 to 10.5 m/s | 3 shells, 5 s reload | 271 cells over a wide pattern, not one hole. |
+| 7 | Grenade | Bounces, then a 2.1 m blast with ten fast shrapnel lines that cut 4.2 m through thin walls and glass. | Thrown at 22 m/s | 1.8 s fuse, or early on a hard hit; 6 grenades, 9 s reload | 75 cells plus cuts well past the fireball. |
+
+Recoil is separate from screen shake, so a shot still kicks the aim at SHAKE 0.
+The rocket, C4, nuke and grenade have a muzzle flash, a light and their own
+sound; the rocket and the cluster shell leave a dust trail.
+
+### Screen shake numbers
+
+The slider is in the Esc panel (0 to 100, default 25, saved in
+`user://settings.cfg`). The camera offset and the rotation below are for one
+source at point blank. Distance falls off with a cubic curve and stops at 18 m
+(60 m for the nuke); the rotation is capped at 0.69 degrees.
+
+| SHAKE | Hammer | Rocket | C4 | Nuke | Camera at a full stack |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 0.0 cm, 0.00° | 0.0 cm, 0.00° | 0.0 cm, 0.00° | 0.0 cm, 0.00° | exactly zero |
+| 25 | 1.4 cm, 0.05° | 3.4 cm, 0.13° | 4.8 cm, 0.18° | 7.2 cm, 0.27° | 11.3 cm, 0.69° |
+| 100 | 5.5 cm, 0.21° | 13.6 cm, 0.52° | 19.0 cm, 0.69° | 28.8 cm, 0.69° | 45.0 cm, 0.69° |
+
+A full stack means several blasts adding up to the trauma cap. The shake fades
+in about 0.2 s (decay 7 per second). The old default at 25 could move the
+camera about 30 cm; the new one is 7 cm for a nuke.
+
+## What is in the game (v0.11.0)
+
+The world, the lighting, the materials, the grade and the good sounds are the
+same as v0.9.0, and the blast look is untouched. This release reworks how
+destruction feels and how its sound ends; the list below is the game as it
+stands.
+
+- **Screen shake is back, calm by default.** Blasts, hammer hits, heavy
+  landings and the nuke all shake the view, scaled by power and distance with a
+  hard cap. The **SHAKE** slider in the Esc panel goes from 0 to 100 and the
+  default is 25: a soft kick, not a lurch. At 0 the camera does not move, ever.
+  Recoil is separate, so a weapon still fires at 0.
 - **The orbital laser is gone**, key, beam and all.
-- **New weapons.** Key 4 is a **nuke**: three shells, a huge staged blast, a
-  mushroom cloud and a very bright flash. Key 6 is a **cluster bomb** that
-  bursts in the air into ten bomblets. Key 7 is a **grenade** that bounces off
-  walls and blows after 3 s or on a hard hit. The corner shows every weapon
-  with its key and ammo.
+- **Each weapon leaves a different mess.** The hammer digs a deep focused
+  hole, the rocket blows a wall out from behind, C4 cuts a flat panel, the nuke
+  crushes then waves then burns, the sonic gun cuts a line and a band, the
+  cluster bomb opens above the street, and the grenade cuts with shrapnel. The
+  corner shows every weapon with its key, state and ammo.
 - **Real rubble physics.** Every piece is one rigid body with a convex shape
   made from its own cells, a mass from its material and volume, and its own
   friction and bounce. Pieces hit each other, tip, roll and stack.
@@ -58,9 +97,29 @@ This release reworks every explosion; the list below is the game as it stands.
   they climb. Sparks fly out fast and fall, glowing debris chunks trail dust
   and cool, and every blast has a fast dust ring and grit. Rocket-sized blasts
   and up also get a heat shimmer. Each weapon keeps its own size and colour.
-- **A hard frame budget.** Debris work has a 4 ms budget per frame (one
-  spawn or settle can finish just over the line). The nuke damage arrives in
-  17 small batches over about 1.5 s.
+- **Destruction is immediate.** A cut fails the cells above it in the same
+  frame: no sag timer, no lean hold and no queue delay. The support graph
+  still decides what fails from load, span and bending, and the fall grows
+  from the part that actually let go.
+- **Weight and throw.** A loose piece gets blast velocity that scales with the
+  charge (a nuke throws much further than a grenade), spin, material mass,
+  friction and bounce. Falling slabs and beams break the floor they land on,
+  and the new hole feeds the support map.
+- **Fast contact.** Pieces settle and sleep quickly, stack and merge into
+  still heaps. No slow sinking, no jitter and no odd mid-air rest.
+- **Landing reactions.** Dust puffs on heavy landings, sparks when metal hits
+  metal or stone, small ricochets and a short grit kick. They only fire above
+  a real impact energy and are capped per frame.
+- **The debris sound stops.** One-shot material impacts with a random pitch
+  and volume from the impact energy, a hard cap of ten debris voices that
+  kills the oldest, and a 0.35 s fade 0.9 s after the last impact. The
+  explosion, weapon and ambience sounds are unchanged.
+- **A frame budget.** The debris pass stops at 0.7 ms between body checks,
+  landing effects are limited to one a frame and are skipped while the frame
+  rate is under 50, the collapse pass gets eight releases and 2 ms, and a
+  collider tile that took more than 3 ms backs off for ten frames. One
+  particle build can still take longer than a frame, so the smoke test allows
+  20 ms. The nuke damage still arrives in 17 small batches over about 1.5 s.
 
 Still here from v0.7.1: the fixed self-updater, RESET MAP, the city block, the
 props, fire that spreads through wood and the gas barrels that fly and blow.
@@ -95,7 +154,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.9.0
+python tools/publish.py 0.11.0
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the
@@ -193,3 +252,25 @@ real frame time on your card before you judge it.
 The new rubble uses convex shapes from the cells, so there are fewer physics
 bodies than before and the frames are faster. If your frame rate is low, pick
 MEDIUM or LOW in the Esc menu.
+
+### Destruction cost in v0.10.0
+
+One bench, `tools/destruction_bench.gd`, run on v0.9.0 and then on v0.10.0 on
+the same headless VM. `first move` is from a cut to the first debris body with
+velocity; 16.7 ms is one frame at 60 FPS. `silence` is from the last impact to
+the debris layer going quiet.
+
+| Check | v0.9.0 | v0.10.0 |
+| --- | --- | --- |
+| Cut to first move | 614 ms | **13 to 20 ms** |
+| Last impact to silence | never (the old layer looped) | **1.25 s** |
+| Tanker blast, worst / p95 | 41.4 / 6.90 ms | 19.3 / 6.90 ms |
+| Nuke, worst / p95 | 125.3 / 51.0 ms | 93.2 / 27.5 ms |
+| Nuke, mean | 14.6 ms | 10.0 ms |
+| Full house collapse, worst / p95 | 26.2 / 6.94 ms | 64.0 / 7.14 ms |
+
+The house p95 is 0.2 ms over v0.9.0, and one full-collapse run hit a 64 ms
+frame at the end of the fall; the nuke and tanker are better. The worst frame
+moves a lot between runs on this shared VM. Read p95 and mean as the cost and
+the worst frame as a warning. The nuke packs 24 cells into each piece instead
+of 12, which cut its body count and its p95 from 51 to 28 ms.

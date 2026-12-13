@@ -27,49 +27,49 @@ const SMOKE_SHADER := preload("res://shaders/smoke_puff.gdshader")
 const PROFILES := {
 	"rocket": {
 		"scale": 1.0, "core": 1.4, "light": 28.0, "smoke": 1.0, "ring": 1.0,
-		"shake": 0.0, "flash": 0.10,
+		"shake": 0.55, "flash": 0.10,
 		"hot": Color(1.0, 0.60, 0.20), "deep": Color(0.32, 0.09, 0.03),
 		"smoke_tint": Color(0.34, 0.30, 0.26), "light_color": Color(1.0, 0.66, 0.32),
 	},
 	"c4": {
 		"scale": 1.5, "core": 2.1, "light": 42.0, "smoke": 1.25, "ring": 1.35,
-		"shake": 0.22, "flash": 0.30,
+		"shake": 0.65, "flash": 0.30,
 		"hot": Color(1.0, 0.68, 0.24), "deep": Color(0.36, 0.10, 0.03),
 		"smoke_tint": Color(0.33, 0.29, 0.25), "light_color": Color(1.0, 0.74, 0.40),
 	},
 	"grenade": {
 		"scale": 1.0, "core": 1.3, "light": 22.0, "smoke": 0.85, "ring": 0.9,
-		"shake": 0.16, "flash": 0.22,
+		"shake": 0.45, "flash": 0.22,
 		"hot": Color(1.0, 0.74, 0.28), "deep": Color(0.34, 0.12, 0.04),
 		"smoke_tint": Color(0.36, 0.32, 0.27), "light_color": Color(1.0, 0.78, 0.45),
 	},
 	"cluster": {
 		"scale": 1.1, "core": 1.5, "light": 24.0, "smoke": 0.9, "ring": 1.0,
-		"shake": 0.12, "flash": 0.18,
+		"shake": 0.40, "flash": 0.18,
 		"hot": Color(1.0, 0.66, 0.22), "deep": Color(0.34, 0.10, 0.03),
 		"smoke_tint": Color(0.35, 0.31, 0.26), "light_color": Color(1.0, 0.72, 0.38),
 	},
 	"bomblet": {
 		"scale": 0.5, "core": 0.8, "light": 10.0, "smoke": 0.45, "ring": 0.45,
-		"shake": 0.05, "flash": 0.08,
+		"shake": 0.18, "flash": 0.08,
 		"hot": Color(1.0, 0.72, 0.28), "deep": Color(0.34, 0.11, 0.03),
 		"smoke_tint": Color(0.38, 0.34, 0.29), "light_color": Color(1.0, 0.76, 0.42),
 	},
 	"barrel": {
 		"scale": 0.8, "core": 1.1, "light": 18.0, "smoke": 0.8, "ring": 0.7,
-		"shake": 0.10, "flash": 0.16,
+		"shake": 0.45, "flash": 0.16,
 		"hot": Color(1.0, 0.56, 0.18), "deep": Color(0.28, 0.08, 0.02),
 		"smoke_tint": Color(0.28, 0.25, 0.22), "light_color": Color(1.0, 0.62, 0.28),
 	},
 	"tanker": {
 		"scale": 2.3, "core": 3.6, "light": 78.0, "smoke": 1.8, "ring": 1.9,
-		"shake": 0.40, "flash": 0.40,
+		"shake": 0.75, "flash": 0.40,
 		"hot": Color(1.0, 0.58, 0.18), "deep": Color(0.28, 0.06, 0.02),
 		"smoke_tint": Color(0.24, 0.21, 0.19), "light_color": Color(1.0, 0.60, 0.26),
 	},
 	"nuke": {
 		"scale": 3.3, "core": 8.0, "light": 170.0, "smoke": 1.8, "ring": 2.6,
-		"shake": 0.65, "flash": 0.55,
+		"shake": 0.80, "flash": 0.55,
 		"hot": Color(1.0, 0.82, 0.48), "deep": Color(0.30, 0.10, 0.04),
 		"smoke_tint": Color(0.30, 0.27, 0.24), "light_color": Color(1.0, 0.86, 0.62),
 	},
@@ -93,6 +93,9 @@ static var _smoke_material: ShaderMaterial
 static var _fire_material: ShaderMaterial
 static var _hot_material: StandardMaterial3D
 static var _noise_tex: Texture2D
+## Only the blast's own puffs count toward the fill budget. A collapse dust
+## cloud or a landing puff must not inflate the number the gate checks.
+static var _fill_on := true
 
 
 static func spawn(parent: Node, pos: Vector3, profile := "rocket") -> void:
@@ -101,6 +104,7 @@ static func spawn(parent: Node, pos: Vector3, profile := "rocket") -> void:
 	var data: Dictionary = PROFILES.get(profile, PROFILES["rocket"])
 	last_fill = 0.0
 	last_quads = 0
+	_fill_on = true
 	var root := Node3D.new()
 	root.name = "BlastFX"
 	root.add_to_group("transient_fx")
@@ -143,7 +147,9 @@ static func spawn_dust_cloud(parent: Node, pos: Vector3, size: float) -> void:
 	if parent == null or not parent.is_inside_tree():
 		return
 	var grow := clampf(size, 0.6, 3.0)
+	_fill_on = false
 	var cloud := make_puffs(_scaled(int(52.0 + 26.0 * grow)), 8.5, 5.4 * grow, false)
+	_fill_on = true
 	cloud.name = "CollapseDust"
 	var p := cloud.process_material as ParticleProcessMaterial
 	p.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_RING
@@ -210,7 +216,9 @@ static func spawn_hotspot(parent: Node, pos: Vector3, radius: float, duration: f
 static func spawn_smoke(parent: Node, pos: Vector3, strength: float) -> void:
 	if parent == null or not parent.is_inside_tree():
 		return
+	_fill_on = false
 	var puff := make_puffs(_scaled(int(8.0 * strength + 4.0)), 1.5, 1.1 + strength * 0.7, false)
+	_fill_on = true
 	puff.name = "MuzzleSmoke"
 	puff.add_to_group("transient_fx")
 	var p := puff.process_material as ParticleProcessMaterial
@@ -661,8 +669,9 @@ static func _sparks(root: Node3D, data: Dictionary, profile: String) -> void:
 		FXUtil.embers(root, Vector3.UP * 0.8, Vector3.UP, _scaled(int(12.0 + 8.0 * scale)), hot)
 
 
-## Shake and the white edge on the screen. Both are cut hard: nothing past
-## 18 m, a quarter of the old trauma, and hammer, rocket and sonic give none.
+## Shake and the white edge on the screen. Shake falls off with a cubic curve,
+## stops at 18 m (60 m for the nuke), and the player setting scales it again.
+## Hammer and sonic shake from their own hit point, not from this table.
 static func _screen_and_shake(parent: Node, pos: Vector3, data: Dictionary, profile: String) -> void:
 	var cutoff := 60.0 if profile == "nuke" else 18.0
 	var camera: Camera3D = null
@@ -730,8 +739,9 @@ static func make_puffs(amount: int, lifetime: float, size: float, additive: bool
 	particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	particles.visibility_aabb = AABB(Vector3.ONE * -70.0, Vector3.ONE * 190.0)
 	particles.emitting = false
-	last_quads += particles.amount
-	last_fill += float(particles.amount) * size * size
+	if _fill_on:
+		last_quads += particles.amount
+		last_fill += float(particles.amount) * size * size
 	return particles
 
 

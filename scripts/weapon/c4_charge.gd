@@ -29,6 +29,11 @@ func setup(normal: Vector3) -> void:
 	position += _normal * 0.03
 
 
+## The surface the charge is stuck to. Used for the flat, wide panel cut.
+func surface_normal() -> Vector3:
+	return _normal
+
+
 func _process(delta: float) -> void:
 	_t += delta
 	var pulse := 0.22 + 0.78 * maxf(0.0, sin(_t * BLINK_SPEED))

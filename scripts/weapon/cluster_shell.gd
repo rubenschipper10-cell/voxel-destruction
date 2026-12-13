@@ -8,11 +8,11 @@ extends Node3D
 
 const SPEED := 30.0
 const GRAVITY := 4.5
-const FUSE := 0.85
-const BOMBLETS := 10
-const BOMBLET_RADIUS := 1.25
-const SPREAD_MIN := 7.5
-const SPREAD_MAX := 14.0
+const FUSE := 1.25
+const BOMBLETS := 12
+const BOMBLET_RADIUS := 1.3
+const SPREAD_MIN := 5.5
+const SPREAD_MAX := 10.5
 
 var velocity := Vector3.ZERO
 var _life := FUSE
@@ -24,6 +24,7 @@ func _ready() -> void:
 	add_to_group("reset_clear")
 	_rng.randomize()
 	_build()
+	FXUtil.trail(self, Color(0.74, 0.72, 0.69))
 
 
 func _physics_process(delta: float) -> void:
@@ -35,8 +36,8 @@ func _physics_process(delta: float) -> void:
 	var to := from + velocity * delta
 	var query := PhysicsRayQueryParameters3D.create(from, to, 1)
 	var hit := get_world_3d().direct_space_state.intersect_ray(query)
-	if not hit.is_empty():
-		var point: Vector3 = hit["position"] - velocity.normalized() * 0.4
+	if not hit.is_empty() and _life < FUSE - 0.22:
+		var point: Vector3 = hit["position"] - velocity.normalized() * 0.6
 		_burst(point)
 		return
 	global_position = to
@@ -66,7 +67,7 @@ func _burst(pos: Vector3) -> void:
 		var bomb := VoxelProjectile.new()
 		bomb.setup(
 			BOMBLET_RADIUS, "bomblet", "barrel_blast", -2.0, 1.25,
-			_rng.randf_range(1.9, 2.7), 0.62
+			_rng.randf_range(1.7, 2.4), 0.62
 		)
 		scene.add_child(bomb)
 		bomb.global_position = pos + dir * _rng.randf_range(0.1, 0.7)

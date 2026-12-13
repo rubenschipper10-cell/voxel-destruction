@@ -289,8 +289,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.9.0" or Updater.compare_versions("0.9.0", running) != 0:
-		push_error("smoke: running version is not 0.9.0 (%s)" % running)
+	if running != "0.11.0" or Updater.compare_versions("0.11.0", running) != 0:
+		push_error("smoke: running version is not 0.11.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -644,9 +644,10 @@ func _test_full_collapse() -> void:
 	var fell := _world.collapsed_total - fell_before
 	var worst := float(_collapse.call("worst_frame_ms"))
 	var debris_ms := float(_debris.call("worst_ms"))
-	print("smoke: full collapse cells_fell=%d worst_pass_ms=%.2f worst_frame_ms=%.2f debris_live=%d debris_spawned=%d debris_script_ms=%.2f merged=%d heap=%d" % [
+	print("smoke: full collapse cells_fell=%d worst_pass_ms=%.2f worst_frame_ms=%.2f debris_live=%d debris_spawned=%d debris_script_ms=%.2f merged=%d heap=%d op=%s impact=%.2fms split=%.2fms" % [
 		fell, worst, _max_delta * 1000.0, int(_debris.call("live_count")), int(_debris.call("spawned_count")),
-		debris_ms, int(_debris.call("merged_count")), int(_debris.call("heap_pieces")),
+		debris_ms, int(_debris.call("merged_count")), int(_debris.call("heap_pieces")), String(_debris.call("worst_op")),
+		float(_debris.call("worst_impact_ms")), float(_debris.call("worst_split_ms")),
 	])
 	if fell <= 0:
 		push_error("smoke: the full collapse removed no cells")
@@ -655,7 +656,7 @@ func _test_full_collapse() -> void:
 		push_error("smoke: no collapse frame time recorded")
 		_failed = true
 	if debris_ms > 20.0:
-		push_error("smoke: debris script cost is %.2f ms in one frame (budget 4.0)" % debris_ms)
+		push_error("smoke: debris script cost is %.2f ms in one frame (gate 20.0)" % debris_ms)
 		_failed = true
 
 

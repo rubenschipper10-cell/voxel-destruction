@@ -2,21 +2,20 @@ class_name CollapseManager
 extends Node
 
 ## Watches every destroyed region, recomputes the support map there and turns
-## cells that lost their support into falling pieces. A cut does not fall at
-## once: the part above sags for 0.2 to 0.6 s, drops grit, leans towards the
-## hole and rumbles, then goes. Only a few small boxes run per frame, so a full
-## collapse cannot freeze the game. The worst pass is timed for the report.
+## cells that lost their support into falling pieces at once. A cut fails the
+## structure above it in the same frame: there is no sag timer and no queue
+## wait. The pass is bounded per frame, so a full tower cannot lock the game.
+## Follow-up parts are found and released in the same budget, so a collapse
+## runs outward instead of trickling in over seconds.
 
-const MAX_CELLS_PER_PASS := 120
-const MAX_PASSES_PER_FRAME := 1
-const FRAME_BUDGET_USEC := 4000
-const QUEUE_LIMIT := 300
+const MAX_CELLS_PER_PASS := 140
+const MAX_RELEASES_PER_FRAME := 8
+const FRAME_BUDGET_USEC := 2000
+const QUEUE_LIMIT := 400
 const SPLIT := Vector3(3.0, 2.0, 3.0) # 6 x 4 x 6 cells
-
-const SAG_MIN := 0.20
-const SAG_MAX := 0.60
-const LEAN_HOLD := 0.30
-const MAX_DRIPS_PER_FRAME := 2
+const FOLLOW_GROW := 2.0
+## A stage of the nuke sends many overlapping boxes. Skip a box that sits
+## inside the area just processed, so the same wall is not scanned 17 times.
 
 var world: VoxelWorld
 var debris: Node
@@ -25,8 +24,9 @@ var _queue: Array[Dictionary] = []
 var _worst_usec := 0
 var _total_fallen := 0
 var _dust_cooldown := 0.0
-var _drip_tick := 0.0
 var _rng := RandomNumberGenerator.new()
+var _releases := 0
+var _defer := false
 
 
 func _ready() -> void:
@@ -42,25 +42,22 @@ func _on_region_destroyed(box: AABB) -> void:
 	if box.size.length_squared() < 0.0001:
 		return
 	var hole := box.get_center()
-	for part in _split(box):
+	# Always scan a little above the cut. A thin ceiling or wall cut can have no
+	# cells of its own, and the cells that must fail are just outside that box.
+	for part in _split(_grow(box, 1.5)):
 		if _queue.size() < QUEUE_LIMIT:
-			_queue.append(_item(part, hole, _sag_time(part)))
+			_queue.append(_item(part, hole))
+	# The cut has already happened. A blast flushes now, so the fall starts in
+	# the same frame. A chain hit from a falling piece defers one tick: it runs
+	# inside the debris physics step and must not pay for the whole collapse.
+	if _defer:
+		_defer = false
+	else:
+		_flush()
 
 
-func _item(box: AABB, hole: Vector3, wait: float) -> Dictionary:
-	return {
-		"box": box,
-		"t": wait,
-		"lean": _lean_dir(box, hole),
-		"creaked": false,
-		"dripped": 0.0,
-	}
-
-
-## A big part sags longer, and never longer than 0.6 s.
-func _sag_time(box: AABB) -> float:
-	var size := clampf(box.size.length() / 6.0, 0.0, 1.0)
-	return clampf(SAG_MIN + SAG_MAX * 0.5 * size + _rng.randf_range(-0.05, 0.12), SAG_MIN, SAG_MAX)
+func _item(box: AABB, hole: Vector3) -> Dictionary:
+	return {"box": box, "lean": _lean_dir(box, hole)}
 
 
 ## A wall above a hole leans out over the street: use the thin axis of the box.
@@ -75,53 +72,25 @@ func _lean_dir(box: AABB, hole: Vector3) -> Vector3:
 
 
 func _process(delta: float) -> void:
+	_dust_cooldown = maxf(0.0, _dust_cooldown - delta)
+	if _queue.is_empty():
+		return
+	_flush()
+
+
+## Releases every ready part inside one frame budget. A release can find more
+## parts above it; those go to the front and are released in the same budget.
+func _flush() -> void:
 	if world == null or debris == null:
 		return
-	_dust_cooldown = maxf(0.0, _dust_cooldown - delta)
-	_drip_tick += delta
-	var frame_start := Time.get_ticks_usec()
-	var released := 0
-	var index := 0
-	while index < _queue.size():
-		var item: Dictionary = _queue[index]
-		item["t"] = float(item["t"]) - delta
-		if float(item["t"]) > 0.0:
-			index += 1
-			continue
-		if released >= MAX_PASSES_PER_FRAME or Time.get_ticks_usec() - frame_start > FRAME_BUDGET_USEC:
+	var started := Time.get_ticks_usec()
+	_releases = 0
+	while not _queue.is_empty() and _releases < MAX_RELEASES_PER_FRAME:
+		if Time.get_ticks_usec() - started > FRAME_BUDGET_USEC:
 			break
-		_queue.remove_at(index)
+		var item: Dictionary = _queue.pop_front()
+		_releases += 1
 		_release(item)
-		released += 1
-	# Grit keeps dropping while the part still hangs there.
-	if _drip_tick >= 0.08 and not _queue.is_empty():
-		_drip_tick = 0.0
-		_drip()
-
-
-func _drip() -> void:
-	var scene := get_tree().current_scene
-	if scene == null:
-		return
-	var drips := 0
-	for item in _queue:
-		if drips >= MAX_DRIPS_PER_FRAME:
-			break
-		var box: AABB = item["box"]
-		var wait := float(item["t"])
-		if wait <= 0.0 or _rng.randf() > 0.35:
-			continue
-		var p := Vector3(
-			_rng.randf_range(box.position.x, box.position.x + box.size.x),
-			box.position.y + _rng.randf_range(0.0, 0.5),
-			_rng.randf_range(box.position.z, box.position.z + box.size.z)
-		)
-		FXUtil.grit(scene, p, 5)
-		drips += 1
-		if not bool(item["creaked"]):
-			item["creaked"] = true
-			Sfx.play("creak", box.get_center(), -7.0, _rng.randf_range(0.8, 1.1))
-			_shake(0.08, p)
 
 
 func _release(item: Dictionary) -> void:
@@ -135,7 +104,8 @@ func _release(item: Dictionary) -> void:
 		return
 	_total_fallen += count
 	var lean_dir: Vector3 = item["lean"]
-	debris.call("spawn_chunks", result["groups"], lean_dir, LEAN_HOLD)
+	# No hold: the piece gets gravity and its lean on the same frame.
+	debris.call("spawn_chunks", result["groups"], lean_dir, 0.0)
 	var taken: AABB = result["box"]
 	var center := taken.get_center()
 	if count >= 25:
@@ -144,16 +114,20 @@ func _release(item: Dictionary) -> void:
 	if count >= 45 and _dust_cooldown <= 0.0:
 		_dust_cooldown = 0.35
 		BlastFX.spawn_dust_cloud(get_tree().current_scene, center, 0.7 + float(count) * 0.004)
-	# Keep looking around the whole affected area, and let it grow, so the rest
-	# of the structure above the break is found too.
-	var next := _grow(box.merge(taken), 4.0)
+	# Find the rest of the structure above the new hole in this same frame.
+	# Grow from the part that actually fell, not from the old box: re-growing
+	# the old box scans the same wall again and again, and one release can then
+	# cost tens of milliseconds.
+	var next := _grow(taken, FOLLOW_GROW)
+	var added := 0
 	for part in _split(next):
+		if added >= 6:
+			break
 		if _queue.size() < QUEUE_LIMIT:
-			var follow := _item(part, center, 0.06 if count < 40 else 0.14)
-			_queue.push_front(follow)
+			_queue.push_front(_item(part, center))
+			added += 1
 
 
-## A collapse rumble is felt only nearby. The player cuts it with the setting.
 func _shake(amount: float, pos: Vector3) -> void:
 	var player := get_tree().get_first_node_in_group("player")
 	if player != null and player.has_method("add_shake_at"):
@@ -187,8 +161,9 @@ func _grow(box: AABB, margin: float) -> AABB:
 
 func clear() -> void:
 	_queue.clear()
+	_defer = false
 	_dust_cooldown = 0.0
-	_drip_tick = 0.0
+	_releases = 0
 
 
 func worst_frame_ms() -> float:
@@ -199,5 +174,15 @@ func total_fallen() -> int:
 	return _total_fallen
 
 
+## The next cut comes from a falling piece inside the debris physics step.
+## Its collapse moves to the next idle tick so the debris frame stays cheap.
+func defer_once() -> void:
+	_defer = true
+
+
 func pending() -> int:
 	return _queue.size()
+
+
+func releases() -> int:
+	return _releases

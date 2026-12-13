@@ -12,12 +12,15 @@ const WEAPONS := preload("res://scripts/weapon/weapon_system.gd")
 @export var mouse_sensitivity := 0.0022
 @export var max_pitch_deg := 89.0
 
-## Travel is in metres at the camera, and the decay is how long a shake lasts.
-## Both are about one third of the old values, and the user setting cuts again.
-const SHAKE_TRAVEL := 2.0
-const SHAKE_ROT := 0.0117
-const TRAUMA_DECAY := 5.0
-const SHAKE_FREQUENCY := 36.0
+## Travel is in metres at the camera for a full trauma. The user setting cuts
+## it again: at 0 the camera is exactly still, at 25 a big blast is a soft kick
+## and at 100 it is strong but still readable. Rotation is capped hard.
+const SHAKE_TRAVEL := 0.45
+const SHAKE_ROT := 0.030
+const SHAKE_ROT_CAP := 0.012
+const TRAUMA_DECAY := 7.0
+const SHAKE_FREQUENCY := 42.0
+const RECOIL_RETURN := 12.0
 
 @onready var head: Node3D = $Head
 @onready var camera: Camera3D = $Head/Camera
@@ -25,6 +28,8 @@ const SHAKE_FREQUENCY := 36.0
 var _pitch := 0.0
 var _trauma := 0.0
 var _shake_time := 0.0
+var _recoil_pitch := 0.0
+var _recoil_yaw := 0.0
 var _weapons: Node3D
 
 
@@ -50,18 +55,24 @@ func _process(delta: float) -> void:
 	_trauma = maxf(0.0, _trauma - delta * TRAUMA_DECAY)
 	var scale := clampf(float(GameSettings.shake) / 100.0, 0.0, 1.0)
 	var shake := _trauma * _trauma * scale
+	var rot := 0.0
 	if shake > 0.00001:
 		_shake_time += delta * SHAKE_FREQUENCY
 		var travel := shake * SHAKE_TRAVEL
 		camera.h_offset = sin(_shake_time * 1.3) * travel
 		camera.v_offset = cos(_shake_time * 1.7) * travel
-		head.rotation.x = _pitch + sin(_shake_time * 0.9) * shake * SHAKE_ROT
-		head.rotation.z = sin(_shake_time * 1.1) * shake * SHAKE_ROT
+		rot = clampf(shake * SHAKE_ROT, -SHAKE_ROT_CAP, SHAKE_ROT_CAP)
 	else:
 		camera.h_offset = 0.0
 		camera.v_offset = 0.0
-		head.rotation.x = _pitch
-		head.rotation.z = 0.0
+
+	# Recoil is its own kick and comes back fast. It works at SHAKE 0 too, so a
+	# weapon still feels like it fires with the camera shake switched off.
+	_recoil_pitch = lerpf(_recoil_pitch, 0.0, clampf(delta * RECOIL_RETURN, 0.0, 1.0))
+	_recoil_yaw = lerpf(_recoil_yaw, 0.0, clampf(delta * RECOIL_RETURN, 0.0, 1.0))
+	head.rotation.x = _pitch + sin(_shake_time * 0.9) * rot - _recoil_pitch
+	head.rotation.z = sin(_shake_time * 1.1) * rot
+	head.rotation.y = _recoil_yaw
 
 
 func _physics_process(delta: float) -> void:
@@ -89,6 +100,13 @@ func add_trauma(amount: float) -> void:
 	_trauma = clampf(_trauma + amount, 0.0, 1.0)
 
 
+## A small aim kick from one shot, separate from screen shake. Up is radians
+## towards the sky; side is a tiny yaw. It decays back to the true aim.
+func add_recoil(up: float, side := 0.0) -> void:
+	_recoil_pitch = clampf(_recoil_pitch + up, 0.0, 0.14)
+	_recoil_yaw = clampf(_recoil_yaw + side, -0.02, 0.02)
+
+
 ## Shake from a world point: cubic falloff, and nothing past the radius. Used
 ## by falling rubble, collapsing walls and barrels, so a distant event is still.
 func add_shake_at(pos: Vector3, amount: float, radius := 18.0) -> void:
@@ -108,7 +126,10 @@ func reset_to(origin: Vector3, yaw: float) -> void:
 	velocity = Vector3.ZERO
 	_pitch = 0.0
 	_trauma = 0.0
+	_recoil_pitch = 0.0
+	_recoil_yaw = 0.0
 	camera.h_offset = 0.0
 	camera.v_offset = 0.0
+	head.rotation = Vector3.ZERO
 	if _weapons != null and is_instance_valid(_weapons) and _weapons.has_method("reset_all"):
 		_weapons.call("reset_all")

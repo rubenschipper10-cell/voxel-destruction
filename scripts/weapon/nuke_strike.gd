@@ -70,6 +70,28 @@ func setup(center: Vector3) -> void:
 			if fire != null:
 				fire.call("ignite", _center, FIRE_RADIUS)
 		)
+		# Heat follows the crush and the wave: fires start farther out in rings,
+		# so the nuke leaves a burning block behind it, not one hot spot.
+		for ring in [[0.45, 7.0, 5, 2.2], [0.80, 10.5, 7, 1.8], [1.20, 13.0, 9, 1.4]]:
+			var delay: float = ring[0]
+			var radius: float = ring[1]
+			var count: int = ring[2]
+			var fire_radius: float = ring[3]
+			tree.create_timer(delay).timeout.connect(func() -> void:
+				_ignite_ring(radius, count, fire_radius)
+			)
+
+
+## Starts fires at points around a ring, so the heat reaches real buildings
+## and not only the crater floor.
+func _ignite_ring(radius: float, count: int, fire_radius: float) -> void:
+	var fire := get_tree().get_first_node_in_group("fire_system")
+	if fire == null:
+		return
+	for i in count:
+		var a := TAU * float(i) / float(maxi(count, 1)) + 0.31
+		var p := _center + Vector3(cos(a) * radius, 0.2, sin(a) * radius)
+		fire.call("ignite", p, fire_radius)
 
 
 ## The nuke visuals live in scripts/fx/nuke_fx.gd. It is loaded by path, so the
@@ -132,10 +154,14 @@ func _run_stage() -> void:
 		_worst_usec = maxi(_worst_usec, Time.get_ticks_usec() - started)
 		return
 	if _debris != null and is_instance_valid(_debris):
+		var power := 2.6
+		if _stage > INNER_STAGES:
+			var shell_size: Vector2 = SHELLS[_stage - INNER_STAGES - 1]
+			power = clampf(shell_size.y / 2.4, 1.0, 3.4)
 		if _debris.has_method("spawn_rubble_fast"):
-			_debris.call("spawn_rubble_fast", result["positions"], result["materials"], _center)
+			_debris.call("spawn_rubble_fast", result["positions"], result["materials"], _center, power)
 		else:
-			_debris.call("spawn_rubble", result["positions"], result["materials"], _center)
+			_debris.call("spawn_rubble", result["positions"], result["materials"], _center, power)
 	var mats: PackedByteArray = result.get("materials", PackedByteArray())
 	Sfx.for_materials(mats, _center)
 	var total := Time.get_ticks_usec() - started

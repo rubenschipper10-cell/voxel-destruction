@@ -200,7 +200,7 @@ func _build_weapon_ui(root: Control) -> void:
 	_chips.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_chips)
 
-	var new_keys := _make_label("New weapons:   4 nuke   6 cluster bomb   7 grenade (bounces, 3 s fuse)", 13)
+	var new_keys := _make_label("1 hammer  2 rocket  3 C4  4 nuke  5 sonic  6 cluster  7 grenade", 13)
 	new_keys.name = "NewKeys"
 	new_keys.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	# Above the weapon card: at y -124 the card covered the end of the line.

@@ -31,16 +31,23 @@ const REAL_BLASTS := [
 	preload("res://audio/blast_a.wav"),
 	preload("res://audio/blast_b.wav"),
 ]
+## Debris and settle sounds share a small pool with a hard cap. A big collapse
+## can never stack more than ten of them, and the oldest is cut when it is full.
+const DEBRIS_NAMES := ["collapse", "rubble", "rubble_heavy", "glass", "wood", "metal"]
+const DEBRIS_VOICES := 10
 
 static var instance
 static var _cache := {}
 
 var _players: Array[AudioStreamPlayer3D] = []
+var _debris_players: Array[AudioStreamPlayer3D] = []
 var _next := 0
+var _debris_start := {}
 var _last := {}
 var _fire_bed: AudioStreamPlayer
 var _wind: AudioStreamPlayer
 var _fire_on := false
+var _hush_tween: Tween
 
 
 func _ready() -> void:
@@ -49,13 +56,9 @@ func _ready() -> void:
 	instance = self
 	_install_limiter()
 	for i in 28:
-		var player := AudioStreamPlayer3D.new()
-		player.max_distance = 180.0
-		player.unit_size = 20.0
-		player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
-		player.panning_strength = 0.8
-		add_child(player)
-		_players.append(player)
+		_players.append(_make_player())
+	for i in DEBRIS_VOICES:
+		_debris_players.append(_make_player())
 	# Build every sound now, so the first shot of a weapon cannot hitch.
 	prepare_all()
 
@@ -166,12 +169,17 @@ func _play(name: String, pos: Vector3, volume_db: float, pitch: float) -> void:
 	if now - int(_last.get(wanted, -100000)) < gap_ms:
 		return
 	_last[wanted] = now
-	var player := _free_player()
+	var debris := DEBRIS_NAMES.has(wanted)
+	if debris and _hush_tween != null and _hush_tween.is_valid():
+		_hush_tween.kill()
+	var player := _free_debris_player() if debris else _free_player()
 	player.stream = stream(wanted)
 	player.global_position = pos
 	player.volume_db = volume_db + randf_range(-1.5, 1.5)
 	player.pitch_scale = clampf(pitch * randf_range(0.94, 1.07), 0.45, 2.0)
 	player.play()
+	if debris:
+		_debris_start[player] = now
 	# A close blast also gets a real recording under the generated layers, so it
 	# has the grit of a real explosion and never sounds the same twice.
 	if (wanted == "rocket" or wanted == "c4" or wanted == "barrel_blast") and not REAL_BLASTS.is_empty():
@@ -183,6 +191,16 @@ func _play(name: String, pos: Vector3, volume_db: float, pitch: float) -> void:
 		real.play()
 
 
+func _make_player() -> AudioStreamPlayer3D:
+	var player := AudioStreamPlayer3D.new()
+	player.max_distance = 180.0
+	player.unit_size = 20.0
+	player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+	player.panning_strength = 0.8
+	add_child(player)
+	return player
+
+
 func _free_player() -> AudioStreamPlayer3D:
 	for player in _players:
 		if not player.playing:
@@ -190,6 +208,60 @@ func _free_player() -> AudioStreamPlayer3D:
 	var player := _players[_next]
 	_next = (_next + 1) % _players.size()
 	return player
+
+
+## The hard cap for debris: a free voice first, then the oldest is stopped.
+func _free_debris_player() -> AudioStreamPlayer3D:
+	var oldest: AudioStreamPlayer3D = null
+	var oldest_ms := 1 << 60
+	for player in _debris_players:
+		if not player.playing:
+			return player
+		var started := int(_debris_start.get(player, 0))
+		if started < oldest_ms:
+			oldest_ms = started
+			oldest = player
+	if oldest != null:
+		oldest.stop()
+		return oldest
+	return _debris_players[0]
+
+
+## Stops the debris layer: a short fade, then silence. Called when the last
+## moving piece has slept, so no rumble runs on after the rubble rests.
+static func hush_debris(fade := 0.35) -> void:
+	if instance == null or not is_instance_valid(instance):
+		return
+	instance._hush_now(fade)
+
+
+func _hush_now(fade: float) -> void:
+	if _hush_tween != null and _hush_tween.is_valid():
+		_hush_tween.kill()
+	_hush_tween = create_tween()
+	_hush_tween.set_parallel(true)
+	var any := false
+	for player in _debris_players:
+		if player.playing:
+			any = true
+			_hush_tween.tween_property(player, "volume_db", -50.0, maxf(fade, 0.05))
+	if any:
+		_hush_tween.chain().tween_callback(_stop_debris)
+	else:
+		_hush_tween.kill()
+
+
+func _stop_debris() -> void:
+	for player in _debris_players:
+		player.stop()
+
+
+func debris_voices() -> int:
+	var count := 0
+	for player in _debris_players:
+		if player.playing:
+			count += 1
+	return count
 
 
 func _install_limiter() -> void:
@@ -225,7 +297,7 @@ static func _make(name: String) -> AudioStreamWAV:
 		"sonic":
 			return _wav(_sonic(0.55))
 		"collapse":
-			return _wav(_collapse(3.4))
+			return _wav(_collapse(1.3))
 		"rubble":
 			return _wav(_thud(120.0, 0.34, 6.0, 620.0, 0.22))
 		"rubble_heavy":

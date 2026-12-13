@@ -18,6 +18,8 @@ var sound_db := 3.0
 var sound_pitch := 0.95
 var size := 1.0
 var spin := 9.0
+var pierce_depth := 0.0
+var trail := false
 var _dead := false
 
 
@@ -29,8 +31,10 @@ func setup(
 	volume_db := 3.0,
 	pitch := 0.95,
 	flight := 7.0,
-	visual := 1.0
+	visual := 1.0,
+	pierce := 0.0
 ) -> void:
+	pierce_depth = maxf(pierce, 0.0)
 	radius = maxf(blast_radius, 0.3)
 	profile = fx_profile
 	sound = sound_name
@@ -43,6 +47,9 @@ func setup(
 func _ready() -> void:
 	add_to_group("reset_clear")
 	_build_visual()
+	if profile == "rocket":
+		trail = true
+		FXUtil.trail(self, Color(0.72, 0.70, 0.67))
 
 
 func _physics_process(delta: float) -> void:
@@ -62,10 +69,10 @@ func _physics_process(delta: float) -> void:
 		global_position = to
 		rotate_x(delta * spin)
 	else:
-		_explode(hit["position"])
+		_explode(hit["position"], hit.get("normal", Vector3.UP), hit.get("collider"))
 
 
-func _explode(pos: Vector3) -> void:
+func _explode(pos: Vector3, normal := Vector3.UP, collider: Object = null) -> void:
 	if _dead:
 		return
 	_dead = true
@@ -73,17 +80,33 @@ func _explode(pos: Vector3) -> void:
 	var world := tree.get_first_node_in_group("voxel_world") as VoxelWorld
 	var result := {"count": 0}
 	var hit_mat := 0
+	var entry := {"count": 0}
+	var pierced := false
+	var scene := tree.current_scene
+	var inward := velocity.normalized() if velocity.length_squared() > 0.001 else -normal
 	if world != null:
 		hit_mat = world.cell_material_at(pos)
+		# The rocket punches a narrow hole in the face first, then the blast
+		# sits behind that face, so the far side of a wall breaks outward.
+		if pierce_depth > 0.0 and collider is VoxelWorld and normal.length_squared() > 0.5:
+			entry = world.destroy_sphere(pos, 0.65)
+			if scene != null:
+				BlastFX.spawn_smoke(scene, pos - inward * 0.15, 0.28)
+				FXUtil.sparks(scene, pos, normal, 10, Color(1.0, 0.86, 0.60))
+			pos += inward * pierce_depth
+			pierced = true
 		result = world.destroy_sphere(pos, radius)
 
 	var debris := tree.get_first_node_in_group("debris_manager")
 	if debris != null:
+		if int(entry["count"]) > 0:
+			debris.call("spawn_rubble", entry["positions"], entry["materials"], pos, 0.6)
 		if int(result["count"]) > 0:
-			debris.call("spawn_rubble", result["positions"], result["materials"], pos)
+			debris.call("spawn_rubble", result["positions"], result["materials"], pos, clampf(radius / 2.4, 0.6, 3.2))
 		debris.call("shockwave", pos, radius * 3.5, 14.0)
+	if pierced and scene != null:
+		BlastFX.spawn_smoke(scene, pos - inward * 0.4, 0.5)
 
-	var scene := tree.current_scene
 	BlastFX.spawn(scene, pos, profile)
 	Sfx.play(sound, pos, sound_db, sound_pitch)
 	var mats: PackedByteArray = result.get("materials", PackedByteArray())

@@ -15,29 +15,37 @@ const GRENADE := preload("res://scripts/weapon/grenade.gd")
 
 const REST := Vector3(0.26, -0.20, -0.42)
 
-const HAMMER_RANGE := 2.8
-const HAMMER_RADIUS := 0.85
-const HAMMER_SWING := 0.30
+const HAMMER_RANGE := 2.9
+const HAMMER_RADIUS := 0.75
+const HAMMER_DEPTH := 0.70
+const HAMMER_DEPTH_STEP := 0.25
+const HAMMER_MAX_DEPTH := 1.50
+const HAMMER_SWING := 0.32
+const HAMMER_INTERVAL := 0.36
 
 const ROCKET_MAG := 6
-const ROCKET_INTERVAL := 0.85
+const ROCKET_INTERVAL := 0.95
 const ROCKET_RELOAD := 1.1
-const ROCKET_SPEED := 38.0
+const ROCKET_SPEED := 42.0
+const ROCKET_BLAST := 2.6
+const ROCKET_PIERCE := 1.15
 
 const C4_MAX := 8
 const C4_RANGE := 6.0
-const C4_RADIUS := 1.9
+const C4_RADIUS := 3.2
+const C4_DEPTH := 0.55
 const C4_INTERVAL := 0.22
 
 const NUKE_MAG := 3
 const NUKE_RELOAD := 8.0
 const NUKE_RANGE := 120.0
 
-const SONIC_COOLDOWN := 4.0
-const SONIC_RANGE := 24.0
-const SONIC_RADIUS := 3.2
-const SONIC_DEPTH := 0.7
-const SONIC_GLASS := 6.0
+const SONIC_COOLDOWN := 3.5
+const SONIC_RANGE := 26.0
+const SONIC_RADIUS := 0.55
+const SONIC_BAND := 2.6
+const SONIC_DEPTH := 0.40
+const SONIC_GLASS := 5.0
 
 const CLUSTER_MAG := 3
 const CLUSTER_RELOAD := 5.0
@@ -48,13 +56,13 @@ const GRENADE_RELOAD := 9.0
 const GRENADE_SPEED := 22.0
 
 const WEAPONS := [
-	{"name": "Hammer", "short": "Hammer", "key": "1", "cooldown": 0.0, "info": "No cooldown"},
-	{"name": "Rocket Launcher", "short": "Rocket", "key": "2", "cooldown": ROCKET_INTERVAL, "info": ""},
-	{"name": "C4", "short": "C4", "key": "3", "cooldown": C4_INTERVAL, "info": ""},
-	{"name": "Nuke", "short": "Nuke", "key": "4", "cooldown": NUKE_RELOAD, "info": "3 shells, huge blast"},
-	{"name": "Sonic Gun", "short": "Sonic", "key": "5", "cooldown": SONIC_COOLDOWN, "info": "Cooldown 4 s"},
-	{"name": "Cluster Bomb", "short": "Cluster", "key": "6", "cooldown": CLUSTER_RELOAD, "info": "10 bomblets"},
-	{"name": "Grenade", "short": "Grenade", "key": "7", "cooldown": GRENADE_RELOAD, "info": "Bounces, 3 s fuse"},
+	{"name": "Hammer", "short": "Hammer", "key": "1", "cooldown": HAMMER_INTERVAL, "info": "Deep crush, no blast"},
+	{"name": "Rocket Launcher", "short": "Rocket", "key": "2", "cooldown": ROCKET_INTERVAL, "info": "Pierces, then blows out"},
+	{"name": "C4", "short": "C4", "key": "3", "cooldown": C4_INTERVAL, "info": "Flat panel cut"},
+	{"name": "Nuke", "short": "Nuke", "key": "4", "cooldown": NUKE_RELOAD, "info": "3 shells, staged blast"},
+	{"name": "Sonic Gun", "short": "Sonic", "key": "5", "cooldown": SONIC_COOLDOWN, "info": "Line of force"},
+	{"name": "Cluster Bomb", "short": "Cluster", "key": "6", "cooldown": CLUSTER_RELOAD, "info": "12 bomblets"},
+	{"name": "Grenade", "short": "Grenade", "key": "7", "cooldown": GRENADE_RELOAD, "info": "Bounces, 1.8 s fuse"},
 ]
 
 const MAG := [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG]
@@ -68,6 +76,9 @@ var _ammo: Array[int] = [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_
 var _charges: Array[Node3D] = []
 var _swing := 0.0
 var _kick := 0.0
+var _hammer_point := Vector3.ZERO
+var _hammer_hits := 0
+var _hammer_t := 0.0
 var _hud_tick := 0.0
 var _models: Array[Node3D] = []
 var _hud: HUD = null
@@ -101,6 +112,10 @@ func _process(delta: float) -> void:
 			_sync_hud()
 	_swing = maxf(0.0, _swing - delta)
 	_kick = move_toward(_kick, 0.0, delta * 5.0)
+	if _hammer_t > 0.0:
+		_hammer_t = maxf(0.0, _hammer_t - delta)
+		if _hammer_t <= 0.0:
+			_hammer_hits = 0
 	_animate_model()
 
 	_hud_tick += delta
@@ -227,6 +242,8 @@ func reload_left() -> float:
 func _fire_hammer() -> void:
 	_swing = HAMMER_SWING
 	_kick = 1.0
+	_cooldowns[0] = HAMMER_INTERVAL
+	_recoil(0.028)
 	var cam := _camera()
 	if cam == null:
 		return
@@ -242,22 +259,48 @@ func _fire_hammer() -> void:
 		collider.call("prop_hit", point, forward, 1.0)
 		Sfx.play("hammer", point, 2.0)
 		FXUtil.sparks(scene, point, forward, 8, Color(1.0, 0.9, 0.7))
+		_shake_at(point, 0.30, 6.0)
 		return
+
+	# The same spot keeps digging: each repeat hit is deeper and wider, and the
+	# third one breaks the piece behind the face loose. A new spot starts over.
+	if _hammer_hits > 0 and _hammer_t > 0.0 and point.distance_to(_hammer_point) <= 0.8:
+		_hammer_hits = mini(_hammer_hits + 1, 6)
+	else:
+		_hammer_hits = 1
+	_hammer_point = point
+	_hammer_t = 2.5
+	var depth := minf(HAMMER_DEPTH + HAMMER_DEPTH_STEP * float(_hammer_hits - 1), HAMMER_MAX_DEPTH)
+	var radius := HAMMER_RADIUS + 0.06 * float(_hammer_hits - 1)
+
 	var world := _world()
 	var debris := _debris()
 	var hit_mat := 0
 	if world != null:
 		hit_mat = world.cell_material_at(point - forward * 0.05)
-	if world != null:
-		var result := world.destroy_sphere(point, HAMMER_RADIUS)
+		var result := world.destroy_impact(point, forward, radius, depth, 5)
+		if int(result["count"]) == 0:
+			# A recessed window or a door trim can sit in front of the voxels.
+			var fallback := world.destroy_sphere(point + forward * 0.45, radius * 0.85)
+			result["positions"].append_array(fallback["positions"])
+			result["materials"].append_array(fallback["materials"])
+			result["count"] = int(fallback["count"])
+		if _hammer_hits >= 3:
+			var deep := world.destroy_sphere(point - forward * minf(depth + 0.25, 1.6), 0.8)
+			result["positions"].append_array(deep["positions"])
+			result["materials"].append_array(deep["materials"])
+			result["count"] = int(result["count"]) + int(deep["count"])
 		if debris != null and int(result["count"]) > 0:
-			debris.call("spawn_rubble", result["positions"], result["materials"], point + forward)
-			debris.call("shockwave", point, 2.4, 7.0)
+			debris.call("spawn_rubble", result["positions"], result["materials"], point + forward, 0.7 + 0.15 * float(_hammer_hits))
+			debris.call("shockwave", point, 3.0 + float(_hammer_hits) * 0.4, 7.0 + 2.0 * float(_hammer_hits))
 	if hit_mat == VoxelMaterials.METAL:
 		FXUtil.sparks(scene, point, forward, 16, Color(1.0, 0.88, 0.55))
 	else:
 		FXUtil.sparks(scene, point, forward, 10)
-	Sfx.play("hammer", point, 1.0)
+	if scene != null:
+		BlastFX.spawn_smoke(scene, point + forward * 0.12, 0.18 + 0.04 * float(_hammer_hits))
+	Sfx.play("hammer", point, 1.0, 1.0 + 0.04 * float(_hammer_hits))
+	_shake_at(point, 0.35 + 0.06 * float(_hammer_hits - 1), 7.0)
 
 
 # --- rocket launcher ---------------------------------------------------------
@@ -278,10 +321,12 @@ func _fire_rocket() -> void:
 	var forward := -cam.global_basis.z
 	var origin := cam.global_position + forward * 0.8 + cam.global_basis.x * 0.12 - cam.global_basis.y * 0.06
 	var ball := PROJECTILE.new()
+	ball.setup(ROCKET_BLAST, "rocket", "rocket", 3.0, 0.95, 7.0, 1.0, ROCKET_PIERCE)
 	scene.add_child(ball)
 	ball.global_position = origin
 	ball.velocity = forward * ROCKET_SPEED
 	_muzzle_flash(origin, forward)
+	_recoil(0.045, randf_range(-0.004, 0.004))
 	Sfx.play("rocket", origin, -4.0, 1.3)
 	if _ammo[1] <= 0:
 		_start_reload(1)
@@ -332,28 +377,36 @@ func detonate_c4() -> void:
 	if _charges.is_empty():
 		return
 	var points: Array[Vector3] = []
+	var normals: Array[Vector3] = []
 	for charge in _charges:
 		if is_instance_valid(charge):
 			points.append(charge.global_position)
+			var n: Vector3 = charge.call("surface_normal") if charge.has_method("surface_normal") else Vector3.UP
+			normals.append(n)
 			charge.queue_free()
 	_charges.clear()
 
 	var world := _world()
 	var debris := _debris()
 	var scene := get_tree().current_scene
-	for point in points:
+	for i in points.size():
+		var point := points[i]
+		var normal := normals[i] if i < normals.size() else Vector3.UP
 		var mats := PackedByteArray()
+		var count := 0
 		if world != null:
-			var result := world.destroy_sphere(point, C4_RADIUS)
+			# Wide and shallow: the wall falls as a panel, not a ball-shaped hole.
+			var result := world.destroy_disc(point, normal, C4_RADIUS, C4_DEPTH, 0.0)
 			mats = result["materials"]
-			if debris != null and int(result["count"]) > 0:
-				debris.call("spawn_rubble", result["positions"], result["materials"], point)
+			count = int(result["count"])
+			if debris != null and count > 0:
+				debris.call("spawn_rubble", result["positions"], result["materials"], point, 1.6)
 		if debris != null:
-			debris.call("shockwave", point, C4_RADIUS * 3.5, 13.0)
+			debris.call("shockwave", point, C4_RADIUS * 3.0, 12.0)
 		BlastFX.spawn(scene, point, "c4")
 		Sfx.play("c4", point, 3.0)
 		Sfx.for_materials(mats, point)
-		_damage_props(point, C4_RADIUS * 1.5, 1.0)
+		_damage_props(point, C4_RADIUS * 1.4, 1.0)
 		_ignite_wood(point, 2.5)
 	_sync_hud()
 
@@ -384,6 +437,7 @@ func _fire_nuke() -> void:
 	strike.global_position = point
 	strike.setup(point)
 	_muzzle_flash(eye + forward * 0.9, forward)
+	_recoil(0.075)
 	Sfx.play("rocket", eye + forward, -3.0, 0.55)
 
 
@@ -396,27 +450,46 @@ func _fire_sonic() -> void:
 		return
 	var eye := cam.global_position
 	var forward := -cam.global_basis.z
-	var hit := _ray(eye, eye + forward * SONIC_RANGE)
-	if hit.is_empty():
-		return
+	var origin := eye + forward * 0.6
+	var hit := _ray(origin, eye + forward * SONIC_RANGE)
 	_cooldowns[4] = SONIC_COOLDOWN
-	var point: Vector3 = hit["position"]
-	var normal: Vector3 = hit["normal"]
+	_recoil(0.02, randf_range(-0.002, 0.002))
+	var point := eye + forward * SONIC_RANGE
+	var normal := -forward
+	var length := SONIC_RANGE - 0.6
+	if not hit.is_empty():
+		point = hit["position"]
+		normal = hit["normal"]
+		length = maxf(origin.distance_to(point), 0.5)
+
 	var world := _world()
 	var debris := _debris()
+	var positions: Array[Vector3] = []
+	var mats := PackedByteArray()
 	if world != null:
-		var result := world.destroy_disc(point, normal, SONIC_RADIUS, SONIC_DEPTH, SONIC_GLASS)
-		if debris != null and int(result["count"]) > 0:
-			debris.call("spawn_rubble", result["positions"], result["materials"], point + normal * 1.5)
-			debris.call("shockwave", point, 5.0, 6.0)
-		Sfx.for_materials(result["materials"], point)
-	Sfx.play("sonic", point, 2.0)
-	_damage_props(point, SONIC_RADIUS * 1.8, 0.8)
+		# A tight line of force through everything in front, then a wide crack
+		# band on the face; glass shatters along the whole path.
+		var dirs: Array[Vector3] = [forward]
+		var line := world.destroy_lines(origin, dirs, length, SONIC_RADIUS, SONIC_GLASS, 700)
+		var band := world.destroy_disc(point, normal, SONIC_BAND, SONIC_DEPTH, 0.0)
+		positions.append_array(line["positions"])
+		positions.append_array(band["positions"])
+		mats.append_array(line["materials"])
+		mats.append_array(band["materials"])
+		if debris != null and not positions.is_empty():
+			debris.call("spawn_rubble", positions, mats, point + normal * 1.2, 1.1)
+			debris.call("shockwave", point, 8.0, 9.0)
+		Sfx.for_materials(mats, point)
+	Sfx.play("sonic", origin, 0.0, 1.0)
+	Sfx.play("sonic", point, -1.0, 1.35)
+	_damage_props(point, 3.0, 0.9)
 	FXUtil.sparks(scene, point, normal, 8)
+	_shake_at(point, 0.14, 14.0)
+	_shake_at(origin, 0.05, 7.0)
 	var wave := SONIC.new()
 	scene.add_child(wave)
-	wave.global_position = point
-	wave.setup(normal)
+	wave.global_position = origin
+	wave.setup(origin, forward, maxf(length, 1.0))
 
 
 # --- cluster bomb ------------------------------------------------------------
@@ -439,8 +512,10 @@ func _fire_cluster() -> void:
 	var shell := CLUSTER_SHELL.new()
 	scene.add_child(shell)
 	shell.global_position = origin
-	shell.velocity = forward * CLUSTER_SPEED
+	# It climbs as it flies, so it opens in the air above the street.
+	shell.velocity = forward * CLUSTER_SPEED + Vector3.UP * 8.5
 	_muzzle_flash(origin, forward)
+	_recoil(0.035)
 	Sfx.play("rocket", origin, -6.0, 1.2)
 
 
@@ -465,6 +540,7 @@ func _fire_grenade() -> void:
 	grenade.global_position = origin
 	grenade.linear_velocity = forward * GRENADE_SPEED + Vector3.UP * 3.0
 	grenade.angular_velocity = Vector3(6.0, 2.0, 4.0)
+	_recoil(0.012, randf_range(-0.002, 0.002))
 	Sfx.play("thud", origin, -5.0, 1.5)
 	if _ammo[6] <= 0:
 		_start_reload(6)
@@ -500,6 +576,19 @@ func _ignite_wood(pos: Vector3, radius: float) -> void:
 	var fire := get_tree().get_first_node_in_group("fire_system")
 	if fire != null:
 		fire.call("ignite", pos, radius)
+
+
+func _shake_at(pos: Vector3, amount: float, radius: float) -> void:
+	var player := get_tree().get_first_node_in_group("player")
+	if player != null and player.has_method("add_shake_at"):
+		player.call("add_shake_at", pos, amount, radius)
+
+
+## A small aim kick that returns to the true aim. Separate from screen shake.
+func _recoil(up: float, side := 0.0) -> void:
+	var player := get_tree().get_first_node_in_group("player")
+	if player != null and player.has_method("add_recoil"):
+		player.call("add_recoil", up, side)
 
 
 func _muzzle_flash(origin: Vector3, forward: Vector3) -> void:
@@ -552,24 +641,34 @@ func _ammo_texts() -> Array[String]:
 
 func _info_text() -> String:
 	match active:
+		0:
+			if _cooldowns[0] > 0.0:
+				return "Swinging   (deep crush, no blast)"
+			if _hammer_hits > 0 and _hammer_t > 0.0:
+				return "Same spot hit %d   (digs deeper)" % _hammer_hits
+			return "Ready   (hit the same spot to dig in)"
 		1:
 			if _reload_t[1] > 0.0:
 				return "Reloading %.1f s" % _reload_t[1]
 			return "Ammo %d / %d   (F to reload)" % [_ammo[1], ROCKET_MAG]
 		2:
-			return "Charges %d / %d   (G to detonate)" % [_charges.size(), C4_MAX]
+			return "Charges %d / %d   (G to detonate, flat cut)" % [_charges.size(), C4_MAX]
 		3:
 			if _reload_t[3] > 0.0:
 				return "Reloading %.1f s" % _reload_t[3]
-			return "Shells %d / %d   (huge blast)" % [_ammo[3], NUKE_MAG]
+			return "Shells %d / %d   (crush, wave, heat)" % [_ammo[3], NUKE_MAG]
+		4:
+			if _cooldowns[4] > 0.0:
+				return "Charging %.1f s   (line of force)" % _cooldowns[4]
+			return "Ready   (beam cracks, shatters glass far)"
 		5:
 			if _reload_t[5] > 0.0:
 				return "Reloading %.1f s" % _reload_t[5]
-			return "Shells %d / %d   (10 bomblets)" % [_ammo[5], CLUSTER_MAG]
+			return "Shells %d / %d   (airburst, 12 bomblets)" % [_ammo[5], CLUSTER_MAG]
 		6:
 			if _reload_t[6] > 0.0:
 				return "Reloading %.1f s" % _reload_t[6]
-			return "Grenades %d / %d   (3 s fuse)" % [_ammo[6], GRENADE_MAG]
+			return "Grenades %d / %d   (bounces, 1.8 s fuse)" % [_ammo[6], GRENADE_MAG]
 		_:
 			return str(WEAPONS[active]["info"])
 
