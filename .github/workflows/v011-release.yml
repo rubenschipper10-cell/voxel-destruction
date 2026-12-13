@@ -1,0 +1,98 @@
+name: Release v0.11.0
+
+on:
+  workflow_dispatch:
+    inputs:
+      exe_url:
+        required: true
+        type: string
+      zip_url:
+        required: true
+        type: string
+      json_url:
+        required: true
+        type: string
+      source_url:
+        required: true
+        type: string
+      exe_md5:
+        required: true
+        type: string
+      zip_md5:
+        required: true
+        type: string
+      json_md5:
+        required: true
+        type: string
+      source_md5:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Update the source on main
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o /tmp/source.tar.gz "${{ inputs.source_url }}"
+          echo "${{ inputs.source_md5 }}  /tmp/source.tar.gz" | md5sum -c -
+          mkdir -p /tmp/src
+          tar -xzf /tmp/source.tar.gz -C /tmp/src
+          rsync -a --delete --exclude=.git --exclude=.github /tmp/src/ .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "v0.11.0 source: all weapons reworked, shake slider restored" || true
+          git push origin HEAD:main
+
+      - name: Download and verify the assets
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o /tmp/VoxelDestruction.exe "${{ inputs.exe_url }}"
+          curl -fL --retry 3 -o /tmp/voxel-destruction-v0.11.0-win.zip "${{ inputs.zip_url }}"
+          curl -fL --retry 3 -o /tmp/version.json "${{ inputs.json_url }}"
+          echo "${{ inputs.exe_md5 }}  /tmp/VoxelDestruction.exe" | md5sum -c -
+          echo "${{ inputs.zip_md5 }}  /tmp/voxel-destruction-v0.11.0-win.zip" | md5sum -c -
+          echo "${{ inputs.json_md5 }}  /tmp/version.json" | md5sum -c -
+          python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/version.json'))
+          assert d['version'] == '0.11.0', d
+          assert d['size'] == 104760824, d
+          assert d['file'] == 'VoxelDestruction.exe', d
+          print(d)
+          PY
+
+      - name: Create the latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/notes.md <<'EOF'
+          Weapons reworked: the hammer digs deep, the rocket pierces then blows out,
+          C4 cuts flat panels, the nuke crushes then waves then burns, the sonic gun
+          cuts a line, the cluster bomb opens in the air and the grenade cuts with
+          shrapnel.
+
+          The SHAKE slider is back in the Esc panel (0 to 100, default 25, saved).
+          At 0 the camera does not move. Recoil is separate.
+          EOF
+          gh release create v0.11.0 \
+            /tmp/VoxelDestruction.exe \
+            /tmp/voxel-destruction-v0.11.0-win.zip \
+            /tmp/version.json \
+            --repo "${{ github.repository }}" \
+            --target main \
+            --title "Voxel Destruction v0.11.0" \
+            --latest \
+            --notes-file /tmp/notes.md
