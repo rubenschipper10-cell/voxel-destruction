@@ -1,0 +1,69 @@
+name: attach-assets
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download and verify the assets
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/assets
+          curl -fsSL --retry 4 --retry-delay 3 -o /tmp/assets/VoxelDestruction.exe "https://tmpfiles.org/dl/1797197036.9a8e39424def6306/wDAlSyFesz8B/voxeldestruction.exe"
+          curl -fsSL --retry 4 --retry-delay 3 -o /tmp/assets/voxel-destruction-v0.9.0-win.zip "https://tmpfiles.org/dl/1797197036.f242b5457a99cee7/wMA2SQFws04q/voxel-destruction-v0.9.0-win.zip"
+          curl -fsSL --retry 4 --retry-delay 3 -o /tmp/assets/version.json "https://tmpfiles.org/dl/1797197036.9eaf2efa81ca47d4/wPAjS4F2sbEd/version.json"
+          curl -fsSL --retry 4 --retry-delay 3 -o /tmp/assets/voxel-destruction-0.9.0.tar.gz "https://tmpfiles.org/dl/1797197036.d9010721a834e3e9/wWAmSbFTs0pg/voxel-destruction-v0.9.0-source.tar.gz"
+          echo "3ab22fc4de86c32a038ebe486b9640fe  /tmp/assets/VoxelDestruction.exe" | md5sum -c -
+          echo "f7bd79e06bea086f9c4367dea2984ffc  /tmp/assets/voxel-destruction-v0.9.0-win.zip" | md5sum -c -
+          echo "a2ee1ff1ad3f380634ebb259a40ff3f2  /tmp/assets/voxel-destruction-0.9.0.tar.gz" | md5sum -c -
+          test "$(stat -c%s /tmp/assets/VoxelDestruction.exe)" = "104746920"
+          test "$(stat -c%s /tmp/assets/voxel-destruction-v0.9.0-win.zip)" = "37601785"
+          python3 -c 'import json; d=json.load(open("/tmp/assets/version.json")); assert d["version"]=="0.9.0" and d["size"]==104746920, d'
+
+      - name: Put the new source in the repository
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          tar -xzf /tmp/assets/voxel-destruction-0.9.0.tar.gz -C /tmp/src
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github ! -name source -exec rm -rf {} +
+          cp -a /tmp/src/. .
+          mkdir -p source
+          cp /tmp/assets/voxel-destruction-0.9.0.tar.gz source/
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "v0.9.0 source"
+          git push origin HEAD:main
+
+      - name: Create the release
+        run: |
+          cat > /tmp/notes.md <<'EOF'
+          Explosion VFX rework. This release changes only the blasts.
+
+          - Fire is dozens of small shaded pieces that churn, erode at the rims and cool white to yellow to deep orange to dark red in 0.4 to 0.8 s.
+          - A hard orange-white light spikes on the street, the walls and the props, the fire blooms, and a close blast blows the picture out for a blink, dips the exposure and recovers.
+          - Smoke is fewer, bigger noise-eroded puffs with depth fade that rise, roll and drift with the wind, dark and warm at the base and thinner with height. The nuke stem and cap curl inward as they climb.
+          - Fast sparks that slow and fall, glowing debris chunks that trail dust and cool, a fast dust ring, grit, and a heat shimmer on rocket-sized blasts and up.
+          - Puff fill is down: rocket 497 to 343 m2, C4 1263 to 606, tanker 2975 to 1369, nuke 5458 to 2932. Each blast has a budget, and the nuke smoke test fails if it goes over.
+
+          The world look, the materials, the grade, the sound, the shake and the weapons are the same as v0.8.0.
+
+          Files:
+
+          - `VoxelDestruction.exe` - the game, one file (105 MB).
+          - `voxel-destruction-v0.9.0-win.zip` - the same exe in a zip.
+          - `version.json` - the update file.
+          - `voxel-destruction-0.9.0.tar.gz` - the source. The source is also in the repo as loose files.
+          EOF
+          gh release create v0.9.0 --latest --title "v0.9.0 - explosion VFX rework" --notes-file /tmp/notes.md /tmp/assets/VoxelDestruction.exe /tmp/assets/voxel-destruction-v0.9.0-win.zip /tmp/assets/version.json /tmp/assets/voxel-destruction-0.9.0.tar.gz
