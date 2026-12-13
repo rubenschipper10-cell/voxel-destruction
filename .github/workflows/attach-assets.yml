@@ -15,7 +15,6 @@ env:
   ZIP_NAME: 'voxel-destruction-v0.8.0-win.zip'
   ZIP_SIZE: '37596481'
   EXE_SIZE: '104739344'
-  EXE_MD5: 'eeee06d787f7691b5c8f3e23303405f19'
   TAR_NAME: 'voxel-destruction-0.8.0.tar.xz'
   TAR_SIZE: '319544'
 
@@ -52,7 +51,9 @@ jobs:
           test "$(stat -c%s "/tmp/assets/$ZIP_NAME")" = "$ZIP_SIZE"
           test "$(stat -c%s /tmp/assets/VoxelDestruction.exe)" = "$EXE_SIZE"
           test "$(stat -c%s "/tmp/assets/$TAR_NAME")" = "$TAR_SIZE"
-          echo "$EXE_MD5  /tmp/assets/VoxelDestruction.exe" | md5sum -c -
+          md5sum /tmp/assets/VoxelDestruction.exe
+          test "$(md5sum /tmp/assets/VoxelDestruction.exe | cut -d' ' -f1)" = "eeee06d787f7691b5c8f3e23303405f19"
+          echo "exe checksum ok"
 
       - name: Add the source as loose files
         run: |
