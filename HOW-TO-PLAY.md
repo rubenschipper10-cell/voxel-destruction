@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.11.0. You need Windows 10 or 11, 64-bit. The game is one file, 105 MB.
+Version 0.12.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
 
 ## Step 1 - Download the one file
 
@@ -40,6 +40,8 @@ to any folder you like.
 | 5 | Sonic gun |
 | 6 | Cluster bomb |
 | 7 | Grenade |
+| 8 | Singularity |
+| 9 | Tunnel Torpedo |
 | Left click | use the active weapon |
 | G | detonate all C4 charges |
 | F | reload the rocket launcher |
@@ -77,15 +79,14 @@ slow, pick MEDIUM or LOW.
 ### Destruction
 
 Walls and floors need support. When a hit removes the support, the part above
-sags for a moment, drops grit and leans towards the hole. Then it falls as
-slabs that keep the shape they broke off with.
+fails at once and falls as slabs that keep the shape they broke off with.
 
 Rubble breaks again when it lands hard. A piece that stops lies flat and stays
 put, so heaps stack. Concrete falls fast and thuds. Wood tumbles and slides.
 Glass breaks into many small shards. Wood burns and spreads fire. Gas barrels
 fly away and blow up.
 
-### The seven weapons
+### The nine weapons
 
 1. **Hammer** - a short, heavy swing with a 0.36 s rhythm. It digs 0.70 m in
    at the point of contact, throws five cracks out, and each hit on the same
@@ -109,6 +110,17 @@ fly away and blow up.
 7. **Grenade** - throw it, it bounces off walls, and it blows after 1.8 s or on
    a hard hit. The blast is small, but ten fast shrapnel lines cut 4.2 m
    through thin walls and glass. Six grenades.
+8. **Singularity** - a slow violet orb that sticks where it lands, up to 25 m
+   away. It pulls instead of pushing: for 1.5 s, loose debris, props and light
+   pieces are dragged inward, walls peel toward it and cracks run outward. It
+   ends with an inward crump, a small flash and a tight pile, then a short
+   pressure pulse that flattens what is left. No fire. Two charges, 6 s reload
+   after both; two can go back to back.
+9. **Tunnel Torpedo** - a fast round that bores into the ground or a floor and
+   runs 7 m under the surface at 11 m/s, leaving an open 1.7 m tunnel. It
+   trails dust, rumbles and cracks the ground above it. At the end it blows a
+   chamber and cuts a wide pit; a building over the pit loses its ground and
+   falls in. Two rounds, 7 s reload after both; two tunnels in a row join up.
 
 The bottom right of the screen shows every weapon with its key and ammo. The
 active weapon, its name, its state (ready, reloading, charges, depth on the
@@ -141,7 +153,7 @@ heap, so a big battle does not slow the game down.
 ## If something does not work
 
 - **The window opens and closes at once.** Check that the file is a complete
-  download of 104,760,824 bytes. Download it again if it is smaller.
+  download of 104,785,768 bytes. Download it again if it is smaller.
 - **The game starts but the screen is black.** Your graphics card needs
   Vulkan. Update your graphics driver.
 - **The game is slow.** Press Esc and pick a lower preset in GRAPHICS. If the

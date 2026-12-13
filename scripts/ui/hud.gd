@@ -71,16 +71,16 @@ func setup_weapons(entries: Array) -> void:
 		return
 	for i in entries.size():
 		var bg := ColorRect.new()
-		bg.position = Vector2(i * 104.0, 0.0)
-		bg.size = Vector2(99.0, 30.0)
+		bg.position = Vector2(i * 81.0, 0.0)
+		bg.size = Vector2(77.0, 30.0)
 		bg.color = SLOT_BG
 		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_chips.add_child(bg)
 		_slots.append(bg)
 
 		var label := _make_label("%s  %s" % [entries[i]["key"], entries[i]["short"]], 13)
-		label.position = Vector2(i * 104.0, 7.0)
-		label.size = Vector2(99.0, 20.0)
+		label.position = Vector2(i * 81.0, 7.0)
+		label.size = Vector2(77.0, 20.0)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		label.add_theme_color_override("font_color", TEXT_DIM)
 		_chips.add_child(label)
@@ -161,7 +161,7 @@ func _build() -> void:
 	_destroyed_label.position = Vector2(22.0, 44.0)
 	root.add_child(_destroyed_label)
 
-	var hint := _make_label("WASD move   Shift sprint   Space jump   1-7 weapon   Left click fire   G detonate   F reload   R reset map   Esc pause", 15)
+	var hint := _make_label("WASD move   Shift sprint   Space jump   1-9 weapon   Left click fire   G detonate   F reload   R reset map   Esc pause", 15)
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-480.0, -46.0)
 	hint.size = Vector2(960.0, 24.0)
@@ -200,7 +200,7 @@ func _build_weapon_ui(root: Control) -> void:
 	_chips.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_chips)
 
-	var new_keys := _make_label("1 hammer  2 rocket  3 C4  4 nuke  5 sonic  6 cluster  7 grenade", 13)
+	var new_keys := _make_label("1 hammer  2 rocket  3 C4  4 nuke  5 sonic  6 cluster  7 grenade  8 gravity  9 tunnel", 12)
 	new_keys.name = "NewKeys"
 	new_keys.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	# Above the weapon card: at y -124 the card covered the end of the line.

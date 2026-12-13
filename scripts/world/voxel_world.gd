@@ -617,6 +617,46 @@ func destroy_impact(center: Vector3, normal: Vector3, radius: float, depth: floa
 	return _result(positions, materials)
 
 
+## Removes every cell inside an axis-aligned box. The tunnel torpedo uses this
+## for the wide chamber under a building, where a round hole would leave a rim
+## that the support map can still bridge.
+func destroy_box(box: AABB, budget := 4000) -> Dictionary:
+	var positions: Array[Vector3] = []
+	var materials := PackedByteArray()
+	if budget <= 0 or box.size.x <= 0.0 or box.size.y <= 0.0 or box.size.z <= 0.0:
+		return _result(positions, materials)
+	var min_x := maxi(0, int(floor(box.position.x / CELL)))
+	var max_x := mini(WORLD_CELLS.x - 1, int(floor((box.position.x + box.size.x) / CELL)))
+	var min_y := maxi(0, int(floor(box.position.y / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(floor((box.position.y + box.size.y) / CELL)))
+	var min_z := maxi(0, int(floor(box.position.z / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(floor((box.position.z + box.size.z) / CELL)))
+	var xs := WORLD_CELLS.x
+	var layer := xs * WORLD_CELLS.y
+	for gz in range(min_z, max_z + 1):
+		if positions.size() >= budget:
+			break
+		for gy in range(min_y, max_y + 1):
+			if positions.size() >= budget:
+				break
+			var idx := xs * gy + layer * gz + min_x
+			for gx in range(min_x, max_x + 1):
+				if positions.size() >= budget:
+					break
+				if _grid[idx] != 0:
+					_take_cell(gx, gy, gz, positions, materials)
+				idx += 1
+	var result := _result(positions, materials)
+	# A flat pit has a sharp top: everything just above it is outside the
+	# removed box and would keep its old support. Grow the support region up
+	# so the house above the pit is recomputed and falls.
+	if not positions.is_empty() and not _quiet:
+		var grown := _bounds_of(positions)
+		grown.size.y += 8.0
+		region_destroyed.emit(grown)
+	return result
+
+
 ## Thin lines of force. The sonic gun sends one long line and the grenade
 ## sends a ring of short shrapnel lines. Glass near any line shatters even if
 ## the line itself goes past it.

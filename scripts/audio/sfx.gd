@@ -11,12 +11,12 @@ const RATE := 22050
 const NAMES := [
 	"hammer", "rocket", "rocket_far", "c4", "c4_far", "barrel_blast", "barrel_blast_far",
 	"sonic", "collapse", "rubble", "rubble_heavy", "glass", "wood", "metal",
-	"fire", "wind", "creak", "thud",
+	"fire", "wind", "creak", "thud", "singularity", "singularity_crump", "torpedo",
 ]
 const MIN_GAP := {
 	"rubble": 0.035, "rubble_heavy": 0.11, "collapse": 0.30, "fire": 0.70,
 	"glass": 0.06, "wood": 0.07, "metal": 0.06, "rocket": 0.04, "barrel_blast": 0.05,
-	"creak": 0.18,
+	"creak": 0.18, "singularity": 0.20, "singularity_crump": 0.30, "torpedo": 0.16,
 }
 ## A blast heard from far away is duller and has a longer tail.
 const FAR := {
@@ -296,6 +296,12 @@ static func _make(name: String) -> AudioStreamWAV:
 			return _wav(_explosion(3.2, 1.3, 0.2, 2.6))
 		"sonic":
 			return _wav(_sonic(0.55))
+		"singularity":
+			return _wav(_singularity(1.5))
+		"singularity_crump":
+			return _wav(_thud(46.0, 1.1, 4.5, 260.0, 0.4))
+		"torpedo":
+			return _wav(_bore(0.30))
 		"collapse":
 			return _wav(_collapse(1.3))
 		"rubble":
@@ -483,6 +489,32 @@ static func _wind_loop(seconds: float) -> PackedFloat32Array:
 		var swell := 0.55 + 0.45 * sin(TAU * t / seconds)
 		out[i] = low * 3.4 * swell
 	return _seamless(_normalize(out, 0.7))
+
+
+## A dark surge that falls in pitch as the well pulls. No crack, no fire.
+static func _singularity(seconds: float) -> PackedFloat32Array:
+	var out := _buf(seconds)
+	var phase := 0.0
+	var low := 0.0
+	var n := out.size()
+	for i in n:
+		var k := float(i) / float(n)
+		phase += TAU * lerpf(72.0, 31.0, k) / RATE
+		low += (randf_range(-1.0, 1.0) - low) * 0.025
+		var env := sin(PI * minf(1.0, k * 1.4)) * pow(1.0 - k, 0.5)
+		out[i] = (sin(phase) * 0.55 + low * 0.9) * env
+	for i in n:
+		out[i] *= 1.0 + 0.15 * sin(TAU * 3.0 * float(i) / RATE)
+	return _normalize(out, 0.86)
+
+
+## A short drill grind for the tunnel torpedo.
+static func _bore(seconds: float) -> PackedFloat32Array:
+	var out := _buf(seconds)
+	_add(out, _noise(seconds, 340.0, 2.5, false), 0.8, 0)
+	_add(out, _tone(seconds, 86.0, 64.0, 3.0, 1.0), 0.5, 0)
+	_add(out, _noise(0.04, 2800.0, 8.0, true), 0.25, 0)
+	return _normalize(out, 0.8)
 
 
 # --- building blocks ---------------------------------------------------------

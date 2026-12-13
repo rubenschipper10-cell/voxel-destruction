@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.11.0
+# Voxel Destruction — v0.12.0
 
 A first-person voxel city block that you can take apart. The city, the props
 and most sounds are made from code. The blast sound uses two public-domain
@@ -19,7 +19,7 @@ Windows may show "Windows protected your PC". Click **More info**, then
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
 
-## The seven weapons in v0.11.0
+## The nine weapons in v0.12.0
 
 Every weapon now has its own damage shape, reach, speed and power. These are
 the numbers in the code (`scripts/weapon/weapon_system.gd`) and the result of
@@ -34,6 +34,26 @@ one smoke run on the same test wall. One cell is 0.4 m.
 | 5 | Sonic | One tight line of force 0.55 m wide, plus a 2.6 m crack band where it hits. Glass shatters up to 5 m off the line. | 26 m; the line drills through what it meets | 3.5 s recharge | 108 cells; a band, not a crater. |
 | 6 | Cluster | Opens in the air about 8 m up, then 12 bomblets spread over the street, each with a 1.3 m blast. | Burst 1.25 s after launch; bomblets spread 5.5 to 10.5 m/s | 3 shells, 5 s reload | 271 cells over a wide pattern, not one hole. |
 | 7 | Grenade | Bounces, then a 2.1 m blast with ten fast shrapnel lines that cut 4.2 m through thin walls and glass. | Thrown at 22 m/s | 1.8 s fuse, or early on a hard hit; 6 grenades, 9 s reload | 75 cells plus cuts well past the fireball. |
+
+### The two new weapons (v0.12.0)
+
+These two are not another blast with a different size. Each makes a kind of
+destruction the old seven could not do.
+
+| Key | Weapon | What it does | Numbers |
+| --- | --- | --- | --- |
+| 8 | Singularity | A slow violet orb that sticks where it lands. It then pulls instead of pushing: loose debris, props and light pieces are dragged inward for 1.5 s, the walls peel toward it and cracks run outward as cells are sucked away. It ends with an inward crump, a small flash and a tight pile, then a short pressure pulse that flattens what is left. No fire. Dark, quiet and heavy. | 18 m/s, 25 m flight; 12 m pull radius; 3.2 m crush and 4.3 m pulse; 2 charges, 6 s reload after both |
+| 9 | Tunnel Torpedo | A fast round that levels out on the ground or a floor and bores 7 m under the surface at 11 m/s, leaving a 1.7 m open tunnel. It trails dust, rumbles, and makes thin cracks with dust above it as it passes. At the end it blows a 4.4 m chamber and cuts a 13 x 13 x 2.4 m pit, so a building over it loses its ground and falls in. Two rounds can go back to back for a longer tunnel. | 46 m/s on the way in; 2 rounds, 7 s reload after both |
+
+One smoke run on the same headless VM: the Singularity removed 501 cells,
+made 100 debris pieces and pulled 32 loose bodies inward, with a worst frame of
+13.79 ms and p95 of 6.94 ms. The torpedo cut 66 cells through a wall in its
+weapon test. Fired under the wooden house it dropped 1,223 cells, the column at
+the house centre fell from 5.2 m to 0.0 m, the tunnel and chamber stayed open
+and no cell hung over the hole; that heavy shot had a worst frame of 82.80 ms
+and p95 of 24.05 ms (the wall shot: 35.38 / 8.33 ms). The smoke gates are
+12 bodies pulled, 160 ms worst and 40 ms p95, so both pass. Read p95 as the
+cost; one run of the under-house shot earlier hit 133 ms.
 
 Recoil is separate from screen shake, so a shot still kicks the aim at SHAKE 0.
 The rocket, C4, nuke and grenade have a muzzle flash, a light and their own
@@ -56,7 +76,7 @@ A full stack means several blasts adding up to the trauma cap. The shake fades
 in about 0.2 s (decay 7 per second). The old default at 25 could move the
 camera about 30 cm; the new one is 7 cm for a nuke.
 
-## What is in the game (v0.11.0)
+## What is in the game (v0.12.0)
 
 The world, the lighting, the materials, the grade and the good sounds are the
 same as v0.9.0, and the blast look is untouched. This release reworks how
@@ -74,6 +94,13 @@ stands.
   crushes then waves then burns, the sonic gun cuts a line and a band, the
   cluster bomb opens above the street, and the grenade cuts with shrapnel. The
   corner shows every weapon with its key, state and ammo.
+- **Two new kinds of destruction.** Key 8, the Singularity, is the opposite of
+  a blast: a slow orb sticks, then pulls loose debris, props and light pieces
+  inward for 1.5 s, peels the walls in, spreads cracks, crumps inward and ends
+  with a short flattening pulse. It is dark, quiet and heavy. Key 9, the Tunnel
+  Torpedo, bores 7 m under the surface and leaves a 1.7 m open tunnel, with a
+  dust trail, a rumble and cracks above, then blows a chamber and a wide pit at
+  the end. A building over the pit loses its ground and falls in.
 - **Real rubble physics.** Every piece is one rigid body with a convex shape
   made from its own cells, a mass from its material and volume, and its own
   friction and bounce. Pieces hit each other, tip, roll and stack.
@@ -135,7 +162,7 @@ updater is the broken part, so it cannot replace itself.
 | Shift | run |
 | Space | jump |
 | Mouse | look |
-| 1 to 7 | pick a weapon |
+| 1 to 9 | pick a weapon |
 | Left click | use the active weapon |
 | G | detonate all C4 charges |
 | F | reload the rocket launcher |
@@ -154,7 +181,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.11.0
+python tools/publish.py 0.12.0
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the
@@ -178,7 +205,7 @@ scenes/player.tscn      player body, capsule, head and camera
 scripts/game.gd         game start, reset, pause, HUD wiring
 scripts/core/           updater and graphics settings
 scripts/player/         first-person controller
-scripts/weapon/         weapons, projectile, C4, nuke, cluster, grenade, sonic
+scripts/weapon/         weapons, projectile, C4, nuke, cluster, grenade, sonic, singularity, torpedo
 scripts/world/          voxels, chunks, city, collapse, grouping, lighting
 scripts/props/          props and prop physics
 scripts/debris/         rubble pieces, settling, secondary break

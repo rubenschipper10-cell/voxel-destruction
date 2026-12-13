@@ -388,8 +388,9 @@ func _spawn_group(group: Dictionary, basis: Basis, pos: Vector3, push: float, or
 			axis = Vector3.RIGHT
 		axis = axis.normalized()
 		var pivot := pos - Vector3(0.0, size.y * 0.5, 0.0)
-		body.global_position = pivot + (pos - pivot).rotated(axis, lean)
-		body.basis = Basis(axis, lean) * basis
+		if axis.is_finite() and is_finite(lean) and basis.is_finite():
+			body.global_position = pivot + (pos - pivot).rotated(axis, lean)
+			body.basis = Basis(axis, lean) * basis
 
 	var volume := float(cells.size()) * CELL * CELL * CELL
 	# Heavier pieces carry more momentum into the floor below, so a falling
@@ -1070,6 +1071,43 @@ func shockwave(pos: Vector3, radius: float, strength: float) -> void:
 			body.freeze = false
 		body.sleeping = false
 		body.apply_central_impulse(offset.normalized() * strength * falloff * body.mass)
+
+
+var _pulled_total := 0
+var _pulled_ids := {}
+
+
+## A gravity well drags live bodies toward a point. Settled heaps stay put.
+## pulled_total() counts unique bodies, not one body on every tick.
+func pull(pos: Vector3, radius: float, strength: float) -> int:
+	if radius <= 0.0 or strength <= 0.0:
+		return 0
+	var radius_sq := radius * radius
+	var pulled := 0
+	for body in _active:
+		if not is_instance_valid(body):
+			continue
+		var offset: Vector3 = pos - body.global_position
+		var dist_sq := offset.length_squared()
+		if dist_sq > radius_sq or dist_sq < 0.0001:
+			continue
+		if body.freeze:
+			if bool(body.get_meta("settled", false)):
+				continue
+			body.freeze = false
+		body.sleeping = false
+		var falloff := 1.0 - sqrt(dist_sq) / radius
+		body.apply_central_impulse(offset.normalized() * strength * falloff * body.mass)
+		pulled += 1
+		var id := body.get_instance_id()
+		if not _pulled_ids.has(id):
+			_pulled_ids[id] = true
+			_pulled_total += 1
+	return pulled
+
+
+func pulled_total() -> int:
+	return _pulled_total
 
 
 func _ignite(pos: Vector3, radius: float) -> void:

@@ -5,7 +5,7 @@ extends SceneTree
 ## full building collapse, with the worst frame time of the collapse passes.
 ## Run: godot --headless --path . --script res://tools/smoke_test.gd
 
-const WEAPON_NAMES := ["hammer", "rocket", "c4", "nuke", "sonic", "cluster", "grenade"]
+const WEAPON_NAMES := ["hammer", "rocket", "c4", "nuke", "sonic", "cluster", "grenade", "singularity", "torpedo"]
 
 const SPOTS := [
 	Vector3(19.0, 1.3, 16.3), # hammer: 1.7 m from the apartment wall
@@ -15,9 +15,11 @@ const SPOTS := [
 	Vector3(21.0, 1.3, 15.0), # sonic: 3 m from the wall
 	Vector3(14.0, 1.3, 41.4), # cluster: over the north wall
 	Vector3(36.0, 1.3, 40.6), # grenade: at the west wall of the block
+	Vector3(28.0, 1.3, 50.0), # singularity: 4 m from the concrete tower
+	Vector3(35.0, 1.3, 31.0), # torpedo: 5 m from the office west wall
 ]
 
-const WAITS := [0.30, 1.30, 0.55, 2.60, 0.35, 3.20, 4.20]
+const WAITS := [0.30, 1.30, 0.55, 2.60, 0.35, 3.20, 4.20, 2.60, 2.60]
 
 var _phase := 0
 var _phase_time := 0.0
@@ -35,6 +37,7 @@ var _fire: Node
 var _walk_start := Vector3.ZERO
 var _max_delta := 0.0
 var _measuring := false
+var _frames: Array[float] = []
 
 
 func _initialize() -> void:
@@ -49,8 +52,9 @@ func _initialize() -> void:
 
 
 func _process(delta: float) -> bool:
-	if _measuring and delta > _max_delta:
-		_max_delta = delta
+	if _measuring:
+		_max_delta = maxf(_max_delta, delta)
+		_frames.append(delta * 1000.0)
 	if _phase == 4:
 		return false
 	_phase_time += delta
@@ -86,7 +90,7 @@ func _check_static() -> void:
 	for action in [
 		"move_forward", "move_back", "move_left", "move_right", "jump",
 		"sprint", "fire", "pause", "weapon_1", "weapon_2", "weapon_3",
-		"weapon_4", "weapon_5", "weapon_6", "weapon_7", "detonate", "reload", "reset_map",
+		"weapon_4", "weapon_5", "weapon_6", "weapon_7", "weapon_8", "weapon_9", "detonate", "reload", "reset_map",
 	]:
 		if not InputMap.has_action(action):
 			push_error("smoke: missing input action %s" % action)
@@ -143,21 +147,21 @@ func _check_static() -> void:
 			if not _weapons.has_method(method):
 				push_error("smoke: weapon system misses %s" % method)
 				_failed = true
-		if int(_weapons.call("weapon_count")) != 7:
-			push_error("smoke: expected 7 weapons, got %d" % int(_weapons.call("weapon_count")))
+		if int(_weapons.call("weapon_count")) != 9:
+			push_error("smoke: expected 9 weapons, got %d" % int(_weapons.call("weapon_count")))
 			_failed = true
 		var keys: Array = _weapons.call("keys")
-		print("smoke: weapon keys=%s ammo=%s" % [str(keys), str([
-			_weapons.call("ammo_of", 0), _weapons.call("ammo_of", 1), _weapons.call("ammo_of", 2),
-			_weapons.call("ammo_of", 3), _weapons.call("ammo_of", 4), _weapons.call("ammo_of", 5),
-			_weapons.call("ammo_of", 6),
-		])])
-		if keys.size() != 7 or str(keys) != str(["1", "2", "3", "4", "5", "6", "7"]):
-			push_error("smoke: weapon keys are not 1 to 7")
+		var ammo_report: Array = []
+		for i in 9:
+			ammo_report.append(_weapons.call("ammo_of", i))
+		print("smoke: weapon keys=%s ammo=%s" % [str(keys), str(ammo_report)])
+		if keys.size() != 9 or str(keys) != str(["1", "2", "3", "4", "5", "6", "7", "8", "9"]):
+			push_error("smoke: weapon keys are not 1 to 9")
 			_failed = true
-		if int(_weapons.call("ammo_of", 3)) < 1 or int(_weapons.call("ammo_of", 5)) < 1 or int(_weapons.call("ammo_of", 6)) < 1:
-			push_error("smoke: the new weapons start without ammo")
-			_failed = true
+		for i in [3, 5, 6, 7, 8]:
+			if int(_weapons.call("ammo_of", i)) < 1:
+				push_error("smoke: weapon %d starts without ammo" % (i + 1))
+				_failed = true
 		_test_no_orbital()
 		if not int(_weapons.call("charges_count")) == 0:
 			push_error("smoke: C4 charges at start")
@@ -289,8 +293,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.11.0" or Updater.compare_versions("0.11.0", running) != 0:
-		push_error("smoke: running version is not 0.11.0 (%s)" % running)
+	if running != "0.12.0" or Updater.compare_versions("0.12.0", running) != 0:
+		push_error("smoke: running version is not 0.12.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -368,6 +372,7 @@ func _run_tests() -> void:
 	await _test_collapse()
 	await _test_c4_fall()
 	await _test_fire()
+	await _test_torpedo_drop()
 	await _test_full_collapse()
 	await _test_secondary_break()
 	await _test_blast_parts()
@@ -393,13 +398,15 @@ func _run_weapons() -> void:
 		var cells_before := _world.destroyed_total
 		var debris_before := int(_debris.call("spawned_count"))
 		var ammo_before := int(_weapons.call("ammo_of", i))
-		if i == 3:
+		var pulled_before := int(_debris.call("pulled_total"))
+		if i == 3 or i == 7 or i == 8:
 			_max_delta = 0.0
+			_frames.clear()
 			_measuring = true
 			_debris.call("reset_stats")
 		await _fire_weapon(i)
 		await _wait(WAITS[i])
-		if i == 3:
+		if i == 3 or i == 7 or i == 8:
 			_measuring = false
 
 		var cells := _world.destroyed_total - cells_before
@@ -417,6 +424,21 @@ func _run_weapons() -> void:
 		if ammo_before > 0 and ammo_after >= ammo_before:
 			push_error("smoke: weapon %d (%s) did not use ammo" % [i + 1, WEAPON_NAMES[i]])
 			_failed = true
+		if i == 7:
+			var pulled := int(_debris.call("pulled_total")) - pulled_before
+			print("smoke: singularity bodies_pulled=%d" % pulled)
+			if pulled < 12:
+				push_error("smoke: the singularity pulled only %d bodies" % pulled)
+				_failed = true
+		if i == 7 or i == 8:
+			var worst := _max_delta * 1000.0
+			var p95 := _frame_p95()
+			print("smoke: weapon %d frame worst_ms=%.2f p95_ms=%.2f debris_script_ms=%.2f" % [
+				i + 1, worst, p95, float(_debris.call("worst_ms")),
+			])
+			if worst > 160.0 or p95 > 40.0:
+				push_error("smoke: weapon %d is over the frame budget (worst %.2f ms, p95 %.2f ms)" % [i + 1, worst, p95])
+				_failed = true
 		if i == 3:
 			await _check_nuke_batches()
 
@@ -616,6 +638,79 @@ func _test_fire() -> void:
 	if spread < 3:
 		push_error("smoke: fire did not spread")
 		_failed = true
+
+
+## Fires the tunnel torpedo under the wooden house through the open door. The
+## house must lose support and drop, the tunnel must stay open, and no cell may
+## hang over the new hole.
+func _test_torpedo_drop() -> void:
+	var x := 34.0
+	var z := 17.0
+	var top_before := _column_top(x, z)
+	var fell_before := _world.collapsed_total
+	_teleport(Vector3(34.0, 1.3, 8.0), PI)
+	_player.set("_pitch", deg_to_rad(-28.5))
+	await _wait(0.35)
+	_weapons.call("set_active", 8)
+	await _wait(0.25)
+	if int(_weapons.call("ammo_of", 8)) <= 0:
+		await _wait(7.5)
+	_max_delta = 0.0
+	_frames.clear()
+	_measuring = true
+	_weapons.call("fire")
+	await _wait(4.5)
+	_measuring = false
+	print("smoke: torpedo drop frame worst_ms=%.2f p95_ms=%.2f debris_script_ms=%.2f" % [
+		_max_delta * 1000.0, _frame_p95(), float(_debris.call("worst_ms")),
+	])
+	if _max_delta * 1000.0 > 160.0 or _frame_p95() > 40.0:
+		push_error("smoke: the torpedo under-house shot is over the frame budget")
+		_failed = true
+
+	var fell := _world.collapsed_total - fell_before
+	var top_after := _column_top(x, z)
+	var tunnel := _world.cell_material_at(Vector3(34.0, 0.5, 15.0))
+	var chamber := _world.cell_material_at(Vector3(34.0, 0.5, 21.0))
+	var floating := _world.floating_cells(AABB(Vector3(28.0, 0.0, 11.0), Vector3(12.0, 10.0, 12.0)))
+	print("smoke: torpedo drop fell=%d top=%.1f->%.1f tunnel=%d chamber=%d floating=%d" % [
+		fell, top_before, top_after, tunnel, chamber, floating,
+	])
+	if fell < 100:
+		push_error("smoke: the house did not fall after the torpedo (%d cells)" % fell)
+		_failed = true
+	if top_after >= top_before - 0.8:
+		push_error("smoke: the house roof did not drop (%.1f -> %.1f)" % [top_before, top_after])
+		_failed = true
+	if tunnel != 0 or chamber != 0:
+		push_error("smoke: the tunnel or chamber is not open (tunnel=%d chamber=%d)" % [tunnel, chamber])
+		_failed = true
+	if floating > 0:
+		push_error("smoke: %d cells hang over the torpedo hole" % floating)
+		_failed = true
+	# Start the next heavy test clean: a full debris field would sit on the
+	# body cap and make its frame cost depend on the weapon tests before it.
+	_debris.call("reset_all")
+	_player.set("_pitch", 0.0)
+
+
+## Highest solid cell in one column, as a world height. Used to prove a drop.
+func _column_top(x: float, z: float) -> float:
+	var gx := int(floor(x / 0.5))
+	var gz := int(floor(z / 0.5))
+	for y in range(63, -1, -1):
+		if _world.cell_material(gx, y, gz) != 0:
+			return (float(y) + 0.5) * 0.5
+	return 0.0
+
+
+func _frame_p95() -> float:
+	var values: Array = _frames.duplicate()
+	if values.is_empty():
+		return 0.0
+	values.sort()
+	var index := clampi(int(ceil(float(values.size()) * 0.95)) - 1, 0, values.size() - 1)
+	return float(values[index])
 
 
 ## Cuts the base of all four apartment walls with rockets and times the fall.

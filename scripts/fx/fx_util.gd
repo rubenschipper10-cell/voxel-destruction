@@ -17,12 +17,15 @@ static func align_y_to(node: Node3D, normal: Vector3) -> void:
 	if not normal.is_finite() or normal.length_squared() < 0.0001:
 		return
 	var n := normal.normalized()
-	if n.length_squared() < 0.5:
+	if not n.is_finite() or n.length_squared() < 0.5:
 		return
 	if absf(n.dot(Vector3.UP)) > 0.999:
 		node.basis = Basis.IDENTITY if n.y > 0.0 else Basis(Vector3.RIGHT, PI)
 		return
-	var axis := Vector3.UP.cross(n).normalized()
+	var axis := Vector3.UP.cross(n)
+	if not axis.is_finite() or axis.length_squared() < 0.0001:
+		return
+	axis = axis.normalized()
 	var angle := acos(clampf(Vector3.UP.dot(n), -1.0, 1.0))
 	node.basis = Basis(axis, angle)
 

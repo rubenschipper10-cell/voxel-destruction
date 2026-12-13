@@ -12,6 +12,8 @@ const SONIC := preload("res://scripts/weapon/sonic_wave.gd")
 const NUKE_STRIKE := preload("res://scripts/weapon/nuke_strike.gd")
 const CLUSTER_SHELL := preload("res://scripts/weapon/cluster_shell.gd")
 const GRENADE := preload("res://scripts/weapon/grenade.gd")
+const SINGULARITY := preload("res://scripts/weapon/singularity.gd")
+const TORPEDO := preload("res://scripts/weapon/tunnel_torpedo.gd")
 
 const REST := Vector3(0.26, -0.20, -0.42)
 
@@ -55,6 +57,16 @@ const GRENADE_MAG := 6
 const GRENADE_RELOAD := 9.0
 const GRENADE_SPEED := 22.0
 
+const SING_MAG := 2
+const SING_RELOAD := 6.0
+const SING_SPEED := 18.0
+const SING_INTERVAL := 0.9
+
+const TORP_MAG := 2
+const TORP_RELOAD := 7.0
+const TORP_SPEED := 46.0
+const TORP_INTERVAL := 1.0
+
 const WEAPONS := [
 	{"name": "Hammer", "short": "Hammer", "key": "1", "cooldown": HAMMER_INTERVAL, "info": "Deep crush, no blast"},
 	{"name": "Rocket Launcher", "short": "Rocket", "key": "2", "cooldown": ROCKET_INTERVAL, "info": "Pierces, then blows out"},
@@ -63,22 +75,26 @@ const WEAPONS := [
 	{"name": "Sonic Gun", "short": "Sonic", "key": "5", "cooldown": SONIC_COOLDOWN, "info": "Line of force"},
 	{"name": "Cluster Bomb", "short": "Cluster", "key": "6", "cooldown": CLUSTER_RELOAD, "info": "12 bomblets"},
 	{"name": "Grenade", "short": "Grenade", "key": "7", "cooldown": GRENADE_RELOAD, "info": "Bounces, 1.8 s fuse"},
+	{"name": "Singularity", "short": "Gravity", "key": "8", "cooldown": SING_INTERVAL, "info": "Pulls, then crushes"},
+	{"name": "Tunnel Torpedo", "short": "Tunnel", "key": "9", "cooldown": TORP_INTERVAL, "info": "Bores, then chambers"},
 ]
 
-const MAG := [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG]
-const RELOAD_TIME := [0.0, ROCKET_RELOAD, 0.0, NUKE_RELOAD, 0.0, CLUSTER_RELOAD, GRENADE_RELOAD]
+const MAG := [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG, SING_MAG, TORP_MAG]
+const RELOAD_TIME := [0.0, ROCKET_RELOAD, 0.0, NUKE_RELOAD, 0.0, CLUSTER_RELOAD, GRENADE_RELOAD, SING_RELOAD, TORP_RELOAD]
 
 var active := 0
 
-var _cooldowns: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-var _reload_t: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-var _ammo: Array[int] = [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG]
+var _cooldowns: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+var _reload_t: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+var _ammo: Array[int] = [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG, SING_MAG, TORP_MAG]
 var _charges: Array[Node3D] = []
 var _swing := 0.0
 var _kick := 0.0
 var _hammer_point := Vector3.ZERO
 var _hammer_hits := 0
 var _hammer_t := 0.0
+var _singularity: Node3D = null
+var _torpedo: Node3D = null
 var _hud_tick := 0.0
 var _models: Array[Node3D] = []
 var _hud: HUD = null
@@ -88,6 +104,7 @@ var _dark: StandardMaterial3D
 var _accent: StandardMaterial3D
 var _glow_blue: StandardMaterial3D
 var _glow_red: StandardMaterial3D
+var _glow_violet: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -180,6 +197,10 @@ func fire() -> void:
 			_fire_cluster()
 		6:
 			_fire_grenade()
+		7:
+			_fire_singularity()
+		8:
+			_fire_torpedo()
 	_sync_hud()
 
 
@@ -546,6 +567,63 @@ func _fire_grenade() -> void:
 		_start_reload(6)
 
 
+# --- singularity -------------------------------------------------------------
+
+func _fire_singularity() -> void:
+	if _reload_t[7] > 0.0:
+		return
+	if _ammo[7] <= 0:
+		_start_reload(7)
+		return
+	var cam := _camera()
+	var scene := get_tree().current_scene
+	if cam == null or scene == null:
+		return
+	_ammo[7] -= 1
+	if _ammo[7] <= 0:
+		_reload_t[7] = SING_RELOAD
+	_kick = 1.0
+	var forward := -cam.global_basis.z
+	var origin := cam.global_position + forward * 0.75 + cam.global_basis.x * 0.08
+	var orb := SINGULARITY.new()
+	scene.add_child(orb)
+	orb.global_position = origin
+	orb.velocity = forward * SING_SPEED
+	_singularity = orb
+	_muzzle_flash(origin, forward, Color(0.62, 0.32, 1.0), 3.5)
+	_recoil(0.05)
+	Sfx.play("singularity", origin, 0.0, 0.9)
+
+
+# --- tunnel torpedo ----------------------------------------------------------
+
+func _fire_torpedo() -> void:
+	if _reload_t[8] > 0.0:
+		return
+	if _ammo[8] <= 0:
+		_start_reload(8)
+		return
+	var cam := _camera()
+	var scene := get_tree().current_scene
+	if cam == null or scene == null:
+		return
+	_ammo[8] -= 1
+	if _ammo[8] <= 0:
+		_reload_t[8] = TORP_RELOAD
+	_kick = 1.0
+	var forward := -cam.global_basis.z
+	var origin := cam.global_position + forward * 0.8 + cam.global_basis.x * 0.10
+	var shell := TORPEDO.new()
+	scene.add_child(shell)
+	shell.global_position = origin
+	shell.velocity = forward * TORP_SPEED
+	_torpedo = shell
+	_muzzle_flash(origin, forward, Color(1.0, 0.70, 0.30), 3.0)
+	_recoil(0.06, randf_range(-0.003, 0.003))
+	Sfx.play("thud", origin, -2.0, 0.8)
+	Sfx.play("torpedo", origin, -6.0, 1.1)
+
+
 # --- shared helpers ----------------------------------------------------------
 
 func _camera() -> Camera3D:
@@ -591,13 +669,13 @@ func _recoil(up: float, side := 0.0) -> void:
 		player.call("add_recoil", up, side)
 
 
-func _muzzle_flash(origin: Vector3, forward: Vector3) -> void:
+func _muzzle_flash(origin: Vector3, forward: Vector3, color := Color(1.0, 0.72, 0.35), energy := 4.0) -> void:
 	var scene := get_tree().current_scene
 	if scene == null:
 		return
 	var flash := OmniLight3D.new()
-	flash.light_color = Color(1.0, 0.72, 0.35)
-	flash.light_energy = 4.0
+	flash.light_color = color
+	flash.light_energy = energy
 	flash.omni_range = 5.0
 	flash.shadow_enabled = false
 	scene.add_child(flash)
@@ -634,6 +712,8 @@ func _ammo_texts() -> Array[String]:
 				out.append("%d / %d" % [_ammo[i], int(MAG[i])])
 			2:
 				out.append("%d / %d" % [_charges.size(), C4_MAX])
+			7, 8:
+				out.append("%d / %d" % [_ammo[i], int(MAG[i])])
 			_:
 				out.append("-")
 	return out
@@ -669,6 +749,18 @@ func _info_text() -> String:
 			if _reload_t[6] > 0.0:
 				return "Reloading %.1f s" % _reload_t[6]
 			return "Grenades %d / %d   (bounces, 1.8 s fuse)" % [_ammo[6], GRENADE_MAG]
+		7:
+			if _reload_t[7] > 0.0:
+				return "Reloading %.1f s" % _reload_t[7]
+			if _singularity != null and is_instance_valid(_singularity) and _singularity.has_method("state_text"):
+				return str(_singularity.call("state_text"))
+			return "Charges %d / %d   (pulls, then crushes)" % [_ammo[7], SING_MAG]
+		8:
+			if _reload_t[8] > 0.0:
+				return "Reloading %.1f s" % _reload_t[8]
+			if _torpedo != null and is_instance_valid(_torpedo) and _torpedo.has_method("state_text"):
+				return str(_torpedo.call("state_text"))
+			return "Rounds %d / %d   (bores, then chambers)" % [_ammo[8], TORP_MAG]
 		_:
 			return str(WEAPONS[active]["info"])
 
@@ -733,6 +825,13 @@ func _make_materials() -> void:
 	_glow_red.emission_energy_multiplier = 2.5
 	_glow_red.roughness = 0.3
 
+	_glow_violet = StandardMaterial3D.new()
+	_glow_violet.albedo_color = Color(0.42, 0.20, 0.85)
+	_glow_violet.emission_enabled = true
+	_glow_violet.emission = Color(0.52, 0.16, 1.0)
+	_glow_violet.emission_energy_multiplier = 3.2
+	_glow_violet.roughness = 0.2
+
 
 func _build_models() -> void:
 	for i in WEAPONS.size():
@@ -748,6 +847,8 @@ func _build_models() -> void:
 	_build_sonic(_models[4])
 	_build_cluster(_models[5])
 	_build_grenade(_models[6])
+	_build_singularity(_models[7])
+	_build_torpedo(_models[8])
 	_models[active].visible = true
 
 
@@ -827,6 +928,48 @@ func _build_grenade(model: Node3D) -> void:
 	_box(model, Vector3(0.045, 0.03, 0.045), Vector3(0.0, 0.07, -0.30), _metal)
 	_cylinder(model, 0.045, 0.012, Vector3(0.0, 0.095, -0.30), _accent, Vector3(0.0, 0.0, 0.0))
 	_box(model, Vector3(0.06, 0.05, 0.10), Vector3(0.0, -0.09, -0.22), _metal, Vector3(-18.0, 0.0, 0.0))
+
+
+## A dark ring launcher with a violet orb floating in the mouth.
+func _build_singularity(model: Node3D) -> void:
+	_box(model, Vector3(0.18, 0.16, 0.34), Vector3(0.0, -0.01, 0.0), _metal)
+	_cylinder(model, 0.12, 0.22, Vector3(0.0, 0.0, -0.30), _dark, Vector3(90.0, 0.0, 0.0))
+	for i in 3:
+		var a := TAU * float(i) / 3.0
+		_box(model, Vector3(0.035, 0.20, 0.035), Vector3(cos(a) * 0.13, sin(a) * 0.13, -0.40), _metal, Vector3(0.0, 0.0, rad_to_deg(a)))
+	var orb := SphereMesh.new()
+	orb.radius = 0.085
+	orb.height = 0.17
+	orb.radial_segments = 12
+	orb.rings = 6
+	var ball := MeshInstance3D.new()
+	ball.mesh = orb
+	ball.material_override = _glow_violet
+	ball.position = Vector3(0.0, 0.0, -0.46)
+	ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	model.add_child(ball)
+	_box(model, Vector3(0.08, 0.03, 0.10), Vector3(0.0, 0.11, -0.22), _glow_violet)
+
+
+## A fat drill tube with a hot band, so it reads as a boring tool.
+func _build_torpedo(model: Node3D) -> void:
+	_box(model, Vector3(0.18, 0.16, 0.42), Vector3(0.0, -0.01, 0.0), _metal)
+	_cylinder(model, 0.095, 0.34, Vector3(0.0, 0.0, -0.32), _dark, Vector3(90.0, 0.0, 0.0))
+	var drill := CylinderMesh.new()
+	drill.top_radius = 0.0
+	drill.bottom_radius = 0.12
+	drill.height = 0.24
+	drill.radial_segments = 10
+	var cone := MeshInstance3D.new()
+	cone.mesh = drill
+	cone.material_override = _metal
+	cone.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	cone.position = Vector3(0.0, 0.0, -0.56)
+	cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	model.add_child(cone)
+	_cylinder(model, 0.105, 0.05, Vector3(0.0, 0.0, -0.14), _accent, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, 0.105, 0.05, Vector3(0.0, 0.0, -0.44), _accent, Vector3(90.0, 0.0, 0.0))
+	_box(model, Vector3(0.09, 0.14, 0.12), Vector3(0.0, -0.14, 0.14), _metal, Vector3(-12.0, 0.0, 0.0))
 
 
 func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:

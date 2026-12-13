@@ -63,6 +63,30 @@ func damage(pos: Vector3, radius: float, power: float) -> void:
 		prop.take_hit(pos, (0.35 + falloff) * power)
 
 
+## A gravity well drags props toward a point. Frozen props wake first.
+func pull(pos: Vector3, radius: float, strength: float) -> int:
+	if radius <= 0.0 or strength <= 0.0:
+		return 0
+	var radius_sq := radius * radius
+	var pulled := 0
+	for prop in _props:
+		if not is_instance_valid(prop) or prop.dead:
+			continue
+		var offset: Vector3 = pos - prop.global_position
+		var dist_sq := offset.length_squared()
+		if dist_sq > radius_sq or dist_sq < 0.0001:
+			continue
+		if prop.freeze:
+			prop.freeze = false
+			prop.sleeping = false
+			prop_moved(prop)
+		prop.sleeping = false
+		var falloff := 1.0 - sqrt(dist_sq) / radius
+		prop.apply_central_impulse(offset.normalized() * strength * falloff * prop.mass)
+		pulled += 1
+	return pulled
+
+
 func prop_moved(_prop: Node) -> void:
 	_moved += 1
 
