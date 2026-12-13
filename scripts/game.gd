@@ -122,3 +122,4 @@ func _updater_wiring() -> void:
 	updater.progress.connect(hud.on_update_progress)
 	hud.check_updates_pressed.connect(updater.check_manual)
 	hud.update_pressed.connect(updater.start_update)
+	updater.report_last_result()

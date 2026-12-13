@@ -266,8 +266,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.7.0" or Updater.compare_versions("0.8.0", running) != 1:
-		push_error("smoke: running version is not 0.7.0")
+	if running != "0.7.1" or Updater.compare_versions("0.8.0", running) != 1:
+		push_error("smoke: running version is not 0.7.1 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -278,6 +278,33 @@ func _check_static() -> void:
 	_hud.call("on_update_failed", "Update failed. The old game still works.")
 	_hud.call("on_update_none")
 	print("smoke: update panel took found, progress, failed and none")
+
+	# The swap helper must wait, stage, check and move, and stay ASCII.
+	var updater := _main.get_node_or_null("Updater")
+	if updater == null or not updater.has_method("report_last_result"):
+		push_error("smoke: update helper support is missing")
+		_failed = true
+	else:
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://update"))
+		var helper_path := "user://update/test_helper.cmd"
+		var wrote := bool(updater.call("_write_cmd", ProjectSettings.globalize_path(helper_path)))
+		var text := ""
+		if wrote:
+			var helper := FileAccess.open(helper_path, FileAccess.READ)
+			if helper != null:
+				text = helper.get_as_text()
+				helper.close()
+		for needle in ["tasklist /FI \"PID eq", "%~dp2", "copy /Y", "move /Y", "start \"\""]:
+			if not text.contains(needle):
+				push_error("smoke: update helper misses %s" % needle)
+				_failed = true
+		for i in text.length():
+			if text.unicode_at(i) > 127:
+				push_error("smoke: update helper is not ASCII")
+				_failed = true
+				break
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(helper_path))
+		print("smoke: update helper script ok")
 
 	# Leave MEDIUM saved for the normal game start.
 	GameSettings.preset = 1

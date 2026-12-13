@@ -1,13 +1,12 @@
 # Source
 
-Voxel Destruction v0.7.0, made with Godot 4.8-stable.
+Voxel Destruction v0.7.1, made with Godot 4.8-stable.
 
 The project source is in this repo as loose files: `project.godot`, `scenes/`,
 `scripts/`, `shaders/`, `audio/`, `tools/` and the docs.
 Open `project.godot` in Godot 4.8 to read or run it.
 
-The same source is attached to the v0.7.0 release as
-`voxel-destruction-0.7.0.tar.xz`, and the older archive is in `source/`.
+The older source archives are in `source/`.
 
 Headless checks:
 

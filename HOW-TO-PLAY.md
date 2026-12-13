@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.7.0. You need Windows 10 or 11, 64-bit. The game is one file, 100 MB.
+Version 0.7.1. You need Windows 10 or 11, 64-bit. The game is one file, 100 MB.
 
 ## Step 1 - Download the one file
 
@@ -101,7 +101,7 @@ or charges and its cooldown bar. The five slots sit below the card.
 ## If something does not work
 
 - **The window opens and closes at once.** Check that the file is a complete
-  download of 104,676,856 bytes. Download it again if it is smaller.
+  download of 104,682,856 bytes. Download it again if it is smaller.
 - **The game starts but the screen is black.** Your graphics card needs
   Vulkan. Update your graphics driver.
 - **The game is slow.** Press Esc and pick a lower preset in GRAPHICS. If the

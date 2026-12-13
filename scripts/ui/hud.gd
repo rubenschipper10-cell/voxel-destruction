@@ -39,6 +39,8 @@ var _update_status: Label
 var _check_button: Button
 var _goal_pct: Label
 var _goal_fuel: Label
+var _note: Label
+var _note_left := 0.0
 
 
 func _ready() -> void:
@@ -104,6 +106,10 @@ func set_cooldown(value: float) -> void:
 
 
 func _process(delta: float) -> void:
+	if _note_left > 0.0:
+		_note_left -= delta
+		if _note_left <= 0.0 and _note != null:
+			_note.visible = false
 	_refresh += delta
 	if _refresh >= 0.25:
 		_refresh = 0.0
@@ -142,6 +148,16 @@ func _build() -> void:
 	version.size = Vector2(160.0, 22.0)
 	version.modulate = Color(1.0, 1.0, 1.0, 0.55)
 	root.add_child(version)
+
+	_note = _make_label("", 18)
+	_note.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_note.position = Vector2(-470.0, 20.0)
+	_note.size = Vector2(940.0, 54.0)
+	_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_note.add_theme_color_override("font_color", Color(1.0, 0.78, 0.42, 1.0))
+	_note.visible = false
+	root.add_child(_note)
 
 	_build_goal(root)
 	_build_weapon_ui(root)
@@ -451,6 +467,16 @@ func on_update_failed(message: String) -> void:
 		_update_status.text = message
 	if _update_button != null:
 		_update_button.disabled = false
+	show_note(message)
+
+
+## A short line at the top of the screen, so a failed update is seen at once.
+func show_note(text: String) -> void:
+	if _note == null or text.is_empty():
+		return
+	_note.text = text
+	_note.visible = true
+	_note_left = 14.0
 
 
 func on_update_progress(received: int, total: int) -> void:

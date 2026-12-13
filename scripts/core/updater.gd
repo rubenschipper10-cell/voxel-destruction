@@ -4,9 +4,12 @@ extends Node
 ## Silent update check and self-update for the Windows build.
 ##
 ## The game reads version.json from the latest GitHub release. If the new
-## version is higher, it downloads the new exe and swaps it in with a small
-## .cmd that waits for this process to exit. Every network step is async and
-## every failure is quiet: the game stays playable offline.
+## version is higher, it downloads the new exe and starts a small .cmd helper.
+## The helper waits for this exact process, copies the new exe next to the old
+## one, checks its size and then swaps the two files. It writes a log, so a
+## failed swap is shown on the next start and does not look like a finished
+## update. Every network step is async and every failure is quiet: the game
+## stays playable offline.
 
 signal update_found(version: String)
 signal update_none
@@ -15,6 +18,99 @@ signal failed(message: String)
 
 const VERSION_URL := "https://github.com/rubenschipper10-cell/voxel-destruction/releases/latest/download/version.json"
 const ASSET_BASE := "https://github.com/rubenschipper10-cell/voxel-destruction/releases/latest/download/"
+const UPDATE_DIR := "user://update"
+const PENDING_PATH := "user://update/pending.json"
+const LOG_PATH := "user://update/update.log"
+const CMD_PATH := "user://update/apply_update.cmd"
+const BACKUP_SUFFIX := ".old"
+const STAGE_NAME := "VoxelDestruction-update.new.exe"
+const WAIT_HELPER := 5.0
+
+## The helper is ASCII only. cmd reads a batch file in the console code page,
+## so a path with accents inside the file could break. Every path arrives as
+## an argument from Godot instead, which keeps it in Unicode.
+const HELPER := [
+	"@echo off",
+	"setlocal EnableExtensions",
+	"rem Voxel Destruction update helper. ASCII only.",
+	"rem 1 = downloaded exe, 2 = game exe, 3 = game PID, 4 = log, 5 = size",
+	"set \"NEW=%~1\"",
+	"set \"OLD=%~2\"",
+	"set \"PID=%~3\"",
+	"set \"LOG=%~4\"",
+	"set \"WANT=%~5\"",
+	"set \"STAGE=%~dp2" + STAGE_NAME + "\"",
+	"set \"BACKUP=%OLD%" + BACKUP_SUFFIX + "\"",
+	"call :note started",
+	"",
+	"if \"%NEW%\"==\"\" goto fail",
+	"if \"%OLD%\"==\"\" goto fail",
+	"if not exist \"%NEW%\" goto fail",
+	"",
+	"rem 1. Wait for the game to close. The PID is exact, so a second open",
+	"rem    copy does not hold the update here.",
+	"if \"%PID%\"==\"\" goto stage",
+	"set \"TRIES=0\"",
+	":wait",
+	"tasklist /FI \"PID eq %PID%\" 2>nul | find /I \"%PID%\" >nul",
+	"if errorlevel 1 goto stage",
+	"set /a TRIES+=1",
+	"if %TRIES% GEQ 120 goto timeout",
+	"ping -n 2 127.0.0.1 >nul",
+	"goto wait",
+	":timeout",
+	"call :note game did not close",
+	"(goto) 2>nul & del \"%~f0\"",
+	"",
+	"rem 2. Copy the new exe next to the old one first. The old file is never",
+	"rem    half written, so a failure can always start it again.",
+	":stage",
+	"set \"TRIES=0\"",
+	":stage_copy",
+	"copy /Y \"%NEW%\" \"%STAGE%\" >nul 2>&1",
+	"if not errorlevel 1 goto check",
+	"set /a TRIES+=1",
+	"if %TRIES% GEQ 10 goto fail",
+	"ping -n 2 127.0.0.1 >nul",
+	"goto stage_copy",
+	"",
+	":check",
+	"for %%A in (\"%STAGE%\") do set \"GOT=%%~zA\"",
+	"if \"%WANT%\"==\"\" goto swap",
+	"if \"%GOT%\"==\"%WANT%\" goto swap",
+	"call :note size mismatch",
+	"goto fail",
+	"",
+	"rem 3. Replace the old exe. The direct move works once the game has",
+	"rem    closed. If Windows still blocks it, move the old file aside first",
+	"rem    and put it back if the new file cannot take its place.",
+	":swap",
+	"move /Y \"%STAGE%\" \"%OLD%\" >nul 2>&1",
+	"if not errorlevel 1 goto started",
+	"del /Q \"%BACKUP%\" >nul 2>&1",
+	"move /Y \"%OLD%\" \"%BACKUP%\" >nul 2>&1",
+	"if errorlevel 1 goto fail",
+	"move /Y \"%STAGE%\" \"%OLD%\" >nul 2>&1",
+	"if errorlevel 1 goto restore",
+	":started",
+	"call :note swapped ok",
+	"start \"\" \"%OLD%\"",
+	"(goto) 2>nul & del \"%~f0\"",
+	"",
+	":restore",
+	"move /Y \"%BACKUP%\" \"%OLD%\" >nul 2>&1",
+	"",
+	":fail",
+	"call :note update failed, starting the old game",
+	"if exist \"%STAGE%\" del /Q \"%STAGE%\" >nul 2>&1",
+	"if exist \"%OLD%\" start \"\" \"%OLD%\"",
+	"if not exist \"%OLD%\" if exist \"%BACKUP%\" start \"\" \"%BACKUP%\"",
+	"(goto) 2>nul & del \"%~f0\"",
+	"",
+	":note",
+	">>\"%LOG%\" echo [%date% %time%] %*",
+	"exit /b 0",
+]
 
 static var current_version := ""
 
@@ -24,7 +120,7 @@ var _latest := {}
 var _checking := false
 var _manual := false
 var _last_got := -1
-var _last_progress_usec := 0
+var _update_error := ""
 
 
 func _ready() -> void:
@@ -32,6 +128,8 @@ func _ready() -> void:
 	# The check and the download must keep going while the Esc panel is open.
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	current_version = running_version()
+	if OS.get_name() == "Windows" and not OS.has_feature("editor"):
+		_check_last_update()
 	_http = HTTPRequest.new()
 	_http.timeout = 8.0
 	_http.request_completed.connect(_on_version_done)
@@ -122,7 +220,7 @@ static func parse_version_json(text: String) -> Dictionary:
 	return {"version": version, "file": file, "size": size}
 
 
-## Downloads the new exe, writes the swap script and restarts the game.
+## Downloads the new exe, starts the swap helper and quits.
 func start_update() -> void:
 	if _latest.is_empty():
 		return
@@ -130,9 +228,9 @@ func start_update() -> void:
 		emit_signal("failed", "Updates only work in the Windows build.")
 		return
 	var old_exe := OS.get_executable_path()
-	var dir := "user://update"
-	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
-	var new_exe := ProjectSettings.globalize_path(dir.path_join(str(_latest["file"])))
+	var dir := ProjectSettings.globalize_path(UPDATE_DIR)
+	DirAccess.make_dir_recursive_absolute(dir)
+	var new_exe := ProjectSettings.globalize_path(UPDATE_DIR.path_join(str(_latest["file"])))
 	if FileAccess.file_exists(new_exe):
 		DirAccess.remove_absolute(new_exe)
 
@@ -176,38 +274,170 @@ func _on_download_done(result: int, code: int, _headers: PackedStringArray, _bod
 		_remove(new_exe)
 		emit_signal("failed", "Update failed. The old game still works.")
 		return
-	var cmd := ProjectSettings.globalize_path("user://update/apply_update.cmd")
-	if not _write_cmd(cmd, new_exe, old_exe):
+	var version := str(_latest.get("version", ""))
+	if not _write_pending(version, str(_latest["file"]), wanted):
 		_remove(new_exe)
 		emit_signal("failed", "Update failed. The old game still works.")
 		return
-	if OS.create_process("cmd.exe", ["/c", cmd]) < 0:
+	var log_path := ProjectSettings.globalize_path(LOG_PATH)
+	_remove(LOG_PATH)
+	if not _write_cmd(ProjectSettings.globalize_path(CMD_PATH)):
+		_remove(PENDING_PATH)
 		_remove(new_exe)
 		emit_signal("failed", "Update failed. The old game still works.")
 		return
-	get_tree().quit()
-
-
-func _write_cmd(path: String, new_exe: String, old_exe: String) -> bool:
-	var name := old_exe.get_file()
-	var lines := [
-		"@echo off",
-		":wait",
-		"tasklist /FI \"IMAGENAME eq %s\" 2>nul | find /I \"%s\" >nul" % [name, name],
-		"if not errorlevel 1 (",
-		"  ping -n 2 127.0.0.1 >nul",
-		"  goto wait",
-		")",
-		"copy /Y \"%s\" \"%s\" >nul" % [new_exe, old_exe],
-		"start \"\" \"%s\"" % old_exe,
-		"(goto) 2>nul & del \"%~f0\"",
+	# "call" keeps cmd from stripping the quotes around the script path, and
+	# every path is an argument, so the script itself stays ASCII.
+	var args := [
+		"/c", "call",
+		_native(ProjectSettings.globalize_path(CMD_PATH)),
+		_native(new_exe),
+		_native(old_exe),
+		str(OS.get_process_id()),
+		_native(log_path),
+		str(wanted) if wanted > 0 else "",
 	]
+	if OS.create_process("cmd.exe", args) < 0:
+		_remove(PENDING_PATH)
+		_remove(CMD_PATH)
+		_remove(new_exe)
+		emit_signal("failed", "Update failed. The old game still works.")
+		return
+	await _wait_for_helper()
+
+
+## Waits a moment for the helper's first log line. Only then the game quits,
+## so a helper that cannot start never leaves the player without a game.
+func _wait_for_helper() -> void:
+	var waited := 0.0
+	while waited < WAIT_HELPER:
+		await get_tree().create_timer(0.1).timeout
+		waited += 0.1
+		if FileAccess.file_exists(LOG_PATH):
+			get_tree().quit()
+			return
+	_remove(PENDING_PATH)
+	_remove(CMD_PATH)
+	emit_signal("failed", "The update could not start. The old game still works.")
+
+
+func _write_cmd(path: String) -> bool:
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		return false
-	file.store_string("\r\n".join(lines) + "\r\n")
+	file.store_string("\r\n".join(PackedStringArray(HELPER)) + "\r\n")
 	file.close()
 	return true
+
+
+func _write_pending(version: String, file_name: String, size: int) -> bool:
+	var file := FileAccess.open(PENDING_PATH, FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(JSON.stringify({
+		"version": version,
+		"file": file_name,
+		"size": size,
+	}))
+	file.close()
+	return true
+
+
+## Reads the marker and the log from the last update. The new version running
+## means the swap worked. Still the old version means it failed, and the
+## reason is kept for the Esc panel and the first seconds on screen.
+func _check_last_update() -> void:
+	var pending := _read_json(PENDING_PATH)
+	if pending.is_empty():
+		_remove_stale()
+		return
+	var version := str(pending.get("version", "")).strip_edges()
+	var file_name := str(pending.get("file", "")).strip_edges()
+	_remove(PENDING_PATH)
+	if version.is_empty() or compare_versions(running_version(), version) >= 0:
+		_remove_leftovers(file_name)
+		return
+	var reason := _reason_from_log()
+	_update_error = "Update to v%s did not finish." % version
+	if not reason.is_empty():
+		_update_error += " " + reason
+	_update_error += " Download the game file again from GitHub."
+
+
+## Called by the game after the HUD is ready, so a failed swap is not silent.
+func report_last_result() -> void:
+	if _update_error.is_empty():
+		return
+	var message := _update_error
+	_update_error = ""
+	emit_signal("failed", message)
+
+
+## Old downloads, helpers and backups are only useful while an update is
+## pending. A finished or failed update leaves them behind; a start without a
+## marker is the proof that there is nothing to finish.
+func _remove_stale() -> void:
+	_remove_update_files("")
+
+
+func _remove_leftovers(file_name: String) -> void:
+	_remove_update_files(file_name)
+
+
+## Removes the helper, the log, the backup and the staged copy. A valid
+## download is only removed when the caller knows it is no longer needed.
+func _remove_update_files(file_name: String) -> void:
+	if not file_name.is_empty() and not file_name.contains("/") and not file_name.contains("\\"):
+		_remove(UPDATE_DIR.path_join(file_name))
+	_remove(LOG_PATH)
+	_remove(CMD_PATH)
+	var exe := OS.get_executable_path()
+	_remove(exe + BACKUP_SUFFIX)
+	_remove(exe.get_base_dir().path_join(STAGE_NAME))
+
+
+func _last_log_line() -> String:
+	var file := FileAccess.open(LOG_PATH, FileAccess.READ)
+	if file == null:
+		return ""
+	var text := file.get_as_text()
+	file.close()
+	var lines := text.strip_edges().split("\n", false)
+	if lines.is_empty():
+		return ""
+	var line := lines[lines.size() - 1].strip_edges()
+	var close := line.find("]")
+	if line.begins_with("[") and close > 0:
+		line = line.substr(close + 1).strip_edges()
+	return line.left(120)
+
+
+func _reason_from_log() -> String:
+	var line := _last_log_line()
+	if line.contains("did not close"):
+		return "The game did not close."
+	if line.contains("size mismatch"):
+		return "The download was not complete."
+	if line.contains("copy") or line.contains("update failed"):
+		return "The game file could not be replaced."
+	return ""
+
+
+func _read_json(path: String) -> Dictionary:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return {}
+	var text := file.get_as_text()
+	file.close()
+	var json := JSON.new()
+	if json.parse(text) != OK or not (json.data is Dictionary):
+		return {}
+	return json.data
+
+
+## cmd expects native backslashes; Godot returns a mix of both.
+static func _native(path: String) -> String:
+	return path.replace("/", "\\")
 
 
 func _remove(path: String) -> void:

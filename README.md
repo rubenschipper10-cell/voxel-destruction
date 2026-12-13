@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.7.0
+# Voxel Destruction — v0.7.1
 
 A first-person voxel city block that you can take apart. The city, the props
 and most sounds are made from code. The blast sound uses two public-domain
@@ -19,9 +19,17 @@ Windows may show "Windows protected your PC". Click **More info**, then
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
 
-## What is in v0.7.0
+## What is in v0.7.1
 
-This version works on how the destruction feels. The look is unchanged.
+This version fixes the self-update. The old updater copied the new game file
+over the running one in one step. When Windows blocked that copy, the game
+started the old file again with no message. The helper now copies the new
+file next to the old one, checks the size, and only then swaps the two files.
+It retries and writes a log. If the swap still fails, the next start shows
+what happened instead of looking like a finished update.
+
+If you run v0.7.0 or older, install this build by hand one time. The old
+updater is the broken part, so it cannot replace itself.
 
 - **Rubble keeps its shape.** A wall comes down as flat slabs with jagged
   edges, a floor as thin plates and a corner as a corner. Glass breaks into
@@ -83,7 +91,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.7.0
+python tools/publish.py 0.7.1
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the
