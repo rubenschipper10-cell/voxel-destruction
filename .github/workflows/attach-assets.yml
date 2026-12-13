@@ -1,0 +1,114 @@
+name: attach release assets
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/attach-assets.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VERSION: '0.8.0'
+  ZIP_NAME: 'voxel-destruction-v0.8.0-win.zip'
+  ZIP_SIZE: '37596481'
+  EXE_SIZE: '104739344'
+  EXE_MD5: 'eeee06d787f7691b5c8f3e23303405f19'
+  TAR_NAME: 'voxel-destruction-0.8.0.tar.xz'
+  TAR_SIZE: '319544'
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download the build files
+        run: |
+          set -euo pipefail
+          UA="Mozilla/5.0 (X11; Linux x86_64)"
+          mkdir -p /tmp/assets
+          fetch () {
+            local page_url="$1"
+            local output="$2"
+            local page url
+            page=$(curl -sL -A "$UA" "$page_url")
+            url=$(printf '%s' "$page" | grep -oE 'https://tmpfiles\.org/dl/[^"< ]+' | head -1)
+            test -n "$url"
+            curl -L --fail -A "$UA" -o "$output" "$url"
+            stat -c '%s %n' "$output"
+          }
+          fetch "https://tmpfiles.org/wvAJSdRaYoZF/version.json" /tmp/assets/version.json
+          fetch "https://tmpfiles.org/wgAiS4RDYgVf/voxel-destruction-v0.8.0-win.zip" "/tmp/assets/$ZIP_NAME"
+          fetch "https://tmpfiles.org/wnAvSCRwYYYZ/voxeldestruction.exe" /tmp/assets/VoxelDestruction.exe
+          fetch "https://tmpfiles.org/wBASSgRfYxzu/source-v0.8.0.tar.xz" "/tmp/assets/$TAR_NAME"
+          cat /tmp/assets/version.json
+          grep -q '"version": "0.8.0"' /tmp/assets/version.json
+          test "$(stat -c%s /tmp/assets/version.json)" = "125"
+          test "$(stat -c%s "/tmp/assets/$ZIP_NAME")" = "$ZIP_SIZE"
+          test "$(stat -c%s /tmp/assets/VoxelDestruction.exe)" = "$EXE_SIZE"
+          test "$(stat -c%s "/tmp/assets/$TAR_NAME")" = "$TAR_SIZE"
+          echo "$EXE_MD5  /tmp/assets/VoxelDestruction.exe" | md5sum -c -
+
+      - name: Add the source as loose files
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/src
+          mkdir -p /tmp/src
+          tar -xJf "/tmp/assets/$TAR_NAME" -C /tmp/src
+          cp -a /tmp/src/. .
+          mkdir -p source
+          cp "/tmp/assets/$TAR_NAME" "source/$TAR_NAME"
+          tar -tJf "/tmp/assets/$TAR_NAME" | sed 's|^\./||' | grep -v '/$' | sort -u > /tmp/wanted.txt
+          git ls-files | grep -vE '^(\.github/|source/|\.gitignore$)' | sort > /tmp/have.txt
+          comm -23 /tmp/have.txt /tmp/wanted.txt > /tmp/remove.txt || true
+          if [ -s /tmp/remove.txt ]; then xargs -r git rm -f < /tmp/remove.txt; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "source already matches"
+          else
+            git commit -m "Add the v0.8.0 source as loose files"
+            git push origin main
+          fi
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/release-notes.md <<'NOTES'
+          Voxel Destruction 0.8.0 is a big step in weapons, debris physics and blast effects. From v0.7.1, update with the UPDATE button in the game, or download the exe below.
+
+          What changed:
+
+          - Screen shake is cut hard. The new SHAKE slider (Esc panel) goes from 0 to 100, default 25, and 0 means no shake. The hammer, the rocket and distant blasts give no shake.
+          - Seven weapons: 1 hammer, 2 rocket, 3 C4, 4 nuke, 5 sonic, 6 cluster bomb, 7 grenade. The key and the ammo of every weapon show in the corner.
+          - The nuke opens a huge hole in stages over 1.5 s. It has a mushroom cloud and a bright flash.
+          - The cluster bomb splits into ten bomblets. The grenade bounces, has a 3 s fuse and blows on a hard hit.
+          - The orbital laser is gone.
+          - New rubble: every piece is a real rigid body with a convex shape from its own cells, mass from its material, and real friction and bounce. Pieces knock cells loose, break by material weak points and come to rest in a still heap.
+          - Support is a span with load. A floor hangs on its edges and bends before it breaks.
+          - Better blasts: a fireball that cools in 0.3 s, a warping shockwave, a dust ring, thick smoke, sparks and hot chunks that cool down.
+
+          The look, the materials, the grade, the map, the sound balance, the reset button and the updater are the same as v0.7.1.
+
+          Files:
+
+          - `VoxelDestruction.exe` - the game, one file.
+          - `voxel-destruction-v0.8.0-win.zip` - the same exe in a zip.
+          - `version.json` - the update file.
+          - `voxel-destruction-0.8.0.tar.xz` - the full source. The source is also in the repo as loose files.
+          NOTES
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --title "v0.8.0 — weapons, physics and effects" --notes-file /tmp/release-notes.md --latest
+          else
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target main --title "v0.8.0 — weapons, physics and effects" --notes-file /tmp/release-notes.md --latest
+          fi
+          gh release upload "v$VERSION" "/tmp/assets/VoxelDestruction.exe" "/tmp/assets/$ZIP_NAME" /tmp/assets/version.json "/tmp/assets/$TAR_NAME" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,url,assets
