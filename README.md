@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.8.0
+# Voxel Destruction — v0.9.0
 
 A first-person voxel city block that you can take apart. The city, the props
 and most sounds are made from code. The blast sound uses two public-domain
@@ -19,10 +19,10 @@ Windows may show "Windows protected your PC". Click **More info**, then
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
 
-## What is in v0.8.0
+## What is in the game (v0.9.0)
 
-Weapons, physics and effects. The look, the materials, the grade and the sound
-balance are the same.
+The world, the materials, the grade and the sound are the same as v0.8.0.
+This release reworks every explosion; the list below is the game as it stands.
 
 - **Screen shake is cut hard.** Travel is one third of the old value and it
   fades three times faster. The hammer and the rocket do not shake the view at
@@ -48,12 +48,16 @@ balance are the same.
   A diagonal only or a thin single bridge lets go.
 - **Rubble rests.** Small pieces that stop merge into one still heap mesh, so
   the heap stays visible and costs no physics.
-- **Much better blasts.** A layered fireball that cools white to orange to
-  dark in 0.3 s, a real light flash with bloom, a shockwave that warps the
-  picture behind it, a dust ring, thick smoke in several depths that drifts
-  for 6 to 10 s, embers and glowing chunks that cool down. The nuke adds a
-  stem, a cap, a wide base cloud and a long ground glow. Every weapon has its
-  own size and colour.
+- **Reworked blasts.** The fire is dozens of small shaded pieces that churn
+  and erode at the rims, and every piece cools white to yellow to deep orange
+  to dark red inside 0.4 to 0.8 s. A hard orange-white light spikes on the
+  street, the walls and the props, the fire blooms, and a close blast blows
+  the picture out for a blink and dips the exposure. Smoke is fewer, bigger
+  noise-eroded puffs with a depth fade that roll as they rise, dark and warm
+  at the base and thinner with height; the nuke stem and cap curl inward as
+  they climb. Sparks fly out fast and fall, glowing debris chunks trail dust
+  and cool, and every blast has a fast dust ring and grit. Rocket-sized blasts
+  and up also get a heat shimmer. Each weapon keeps its own size and colour.
 - **A hard frame budget.** Debris work has a 4 ms budget per frame (one
   spawn or settle can finish just over the line). The nuke damage arrives in
   17 small batches over about 1.5 s.
@@ -91,7 +95,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.8.0
+python tools/publish.py 0.9.0
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the
@@ -151,6 +155,27 @@ physics timings on the build machine, not GPU frame rates:
 | 12 m blast, damage code | 100.5 ms | 49.2 ms |
 | Nuke, worst frame / worst stage | none | 35 to 87 ms / 5.7 ms |
 | Debris script, worst frame | not measured | 4.6 to 6.7 ms |
+
+### Blast cost in v0.9.0
+
+The blasts are more detailed but cheaper in transparent fill. Puff fill is the
+number of soft fire, smoke and dust quads times their area, counted by the same
+bench on both versions, whole blast including the nuke cloud. It does not count
+the two one-shot sheets each blast has (the shockwave warp and the ground glow)
+because they cover the screen once rather than stacking pieces:
+
+| Blast | v0.8.0 fill / quads | v0.9.0 fill / quads | Budget |
+| --- | --- | --- | --- |
+| Rocket | 497 m² / 68 | 343 m² / 69 | 450 m² |
+| C4 | 1263 m² / 83 | 606 m² / 85 | 900 m² |
+| Tanker | 2975 m² / 118 | 1369 m² / 115 | 1800 m² |
+| Nuke | 5458 m² / 252 | 2932 m² / 235 | 3200 m² |
+
+Worst frame in the same 2.6 s bench: rocket 45.6 to 12.2–20.4 ms, C4 18.3 to
+10.1–20.1 ms, tanker 7.2 to 6.9–24.8 ms, nuke 6.9 to 12.4–34.1 ms. p95 and
+mean stay at 6.9 to 7.3 ms for all four. The worst frame on this VM swings a
+lot between runs (one nuke smoke run hit 56.8 ms), so read p95 and mean as the
+real cost; the smoke test fails if the nuke goes over its puff budget.
 
 These numbers come from a shared headless Linux VM with no GPU, so the worst
 frame moves a lot between runs (the same collapse measured 26.4 to 37.5 ms).

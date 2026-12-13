@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.8.0. You need Windows 10 or 11, 64-bit. The game is one file, 100 MB.
+Version 0.9.0. You need Windows 10 or 11, 64-bit. The game is one file, 105 MB.
 
 ## Step 1 - Download the one file
 

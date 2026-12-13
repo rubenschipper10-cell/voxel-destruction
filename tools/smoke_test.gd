@@ -289,8 +289,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.8.0" or Updater.compare_versions("0.9.0", running) != 1:
-		push_error("smoke: running version is not 0.8.0 (%s)" % running)
+	if running != "0.9.0" or Updater.compare_versions("0.9.0", running) != 0:
+		push_error("smoke: running version is not 0.9.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -457,9 +457,16 @@ func _check_nuke_batches() -> void:
 	var worst := float(strike.call("worst_stage_ms"))
 	var cells := int(strike.call("cells_removed"))
 	var debris_ms := float(_debris.call("worst_ms"))
-	print("smoke: nuke stages=%d worst_stage_ms=%.2f carve_ms=%.2f cells=%d frame_ms=%.2f debris_script_ms=%.2f" % [
-		stages, worst, float(strike.call("worst_carve_ms")), cells, _max_delta * 1000.0, debris_ms,
+	var fill := float(BlastFX.last_fill)
+	var quads := int(BlastFX.last_quads)
+	print("smoke: nuke stages=%d worst_stage_ms=%.2f carve_ms=%.2f cells=%d frame_ms=%.2f debris_script_ms=%.2f fill=%.0fm2 quads=%d" % [
+		stages, worst, float(strike.call("worst_carve_ms")), cells, _max_delta * 1000.0, debris_ms, fill, quads,
 	])
+	# Puff budget for the whole nuke blast, every layer: 3200 m2 of transparent
+	# fill and 260 quads (v0.8.0 was 5458 m2 and 252 quads).
+	if fill > 3200.0 or quads > 260:
+		push_error("smoke: nuke blast fill is over budget (%.0f m2, %d quads)" % [fill, quads])
+		_failed = true
 	if stages < 5:
 		push_error("smoke: the nuke ran only %d stages" % stages)
 		_failed = true

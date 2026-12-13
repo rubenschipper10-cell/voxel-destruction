@@ -10,11 +10,16 @@ extends RefCounted
 
 static var quality := 1
 static var stats := {"core": 0, "smoke": 0, "ring": 0, "sparks": 0, "dust": 0}
+## Transparent puff fill of the last blast, for the GPU budget check.
+static var last_fill := 0.0
+static var last_quads := 0
 
 ## Wind that smoke and embers drift with.
 const WIND := Vector3(0.85, 0.0, 0.32)
 
 const SHOCK_SHADER := preload("res://shaders/shockwave.gdshader")
+const FIRE_SHADER := preload("res://shaders/fire_puff.gdshader")
+const SMOKE_SHADER := preload("res://shaders/smoke_puff.gdshader")
 
 ## scale: overall reach, core: fireball radius, light: flash energy,
 ## smoke / ring: size factors, shake / flash: screen effect at point blank,
@@ -84,32 +89,34 @@ const PROFILES := {
 
 static var _dot_texture: Texture2D
 static var _ring_tex: Texture2D
-static var _smoke_material: StandardMaterial3D
-static var _fire_material: StandardMaterial3D
+static var _smoke_material: ShaderMaterial
+static var _fire_material: ShaderMaterial
 static var _hot_material: StandardMaterial3D
+static var _noise_tex: Texture2D
 
 
 static func spawn(parent: Node, pos: Vector3, profile := "rocket") -> void:
 	if parent == null or not parent.is_inside_tree():
 		return
 	var data: Dictionary = PROFILES.get(profile, PROFILES["rocket"])
+	last_fill = 0.0
+	last_quads = 0
 	var root := Node3D.new()
 	root.name = "BlastFX"
 	root.add_to_group("transient_fx")
 	parent.add_child(root)
 	root.global_position = pos
 
+	# The first frame pays only for the flash, the fire and the wave. The
+	# ground layers, smoke and sparks arrive one beat later, so a blast never
+	# builds a dozen systems in one frame.
 	_fireball(root, data)
 	_blast_light(root, data)
 	_shockwave(root, data)
-	# A tanker or a nuke builds its ground layers and smoke bank a few frames
-	# later: the eye sees them arrive, and the frame does not pay for all of
-	# it at once.
-	var big := float(data["scale"]) >= 2.0
 	var tree := parent.get_tree()
-	if big and tree != null:
+	if tree != null:
 		var root_id := root.get_instance_id()
-		tree.create_timer(0.05).timeout.connect(func() -> void:
+		tree.create_timer(0.035).timeout.connect(func() -> void:
 			var node = instance_from_id(root_id)
 			if node != null:
 				if float(data["ring"]) > 0.0:
@@ -118,12 +125,6 @@ static func spawn(parent: Node, pos: Vector3, profile := "rocket") -> void:
 				_smoke(node, data)
 				_sparks(node, data, profile)
 		)
-	else:
-		if float(data["ring"]) > 0.0:
-			_dust_ring(root, data)
-		_ground_glow(root, data, 0.55, 1.5)
-		_smoke(root, data)
-		_sparks(root, data, profile)
 	_screen_and_shake(parent, pos, data, profile)
 
 	stats["core"] += 1
@@ -134,7 +135,7 @@ static func spawn(parent: Node, pos: Vector3, profile := "rocket") -> void:
 	stats["dust"] += 1
 
 	if tree != null:
-		tree.create_timer(11.0).timeout.connect(root.queue_free)
+		tree.create_timer(12.0).timeout.connect(root.queue_free)
 
 
 ## A big, slow cloud for a falling building. It grows, rises and thins out.
@@ -235,111 +236,128 @@ static func clear_all(tree: SceneTree) -> void:
 
 # --- fireball ----------------------------------------------------------------
 
-## White hot core, a body that cools from white to orange to soot in about
-## 0.30 s, a dark rolling shell and a burst of fire particles.
+## Fire made of many small shaded pieces, not one card. They churn, the rims
+## erode, and each piece cools white to yellow to orange to dark red inside
+## the life of the burst. One small, very bright core does the bloom.
 static func _fireball(root: Node3D, data: Dictionary) -> void:
+	var scale := float(data["scale"])
 	var core := float(data["core"])
 	var hot: Color = data["hot"]
 	var deep: Color = data["deep"]
-	var big := core > 3.0
 
-	var inner := _sphere(root, 0.30 * core, Color(1.0, 0.97, 0.90), 18.0, 0.98)
-	inner.name = "FireInner"
-	inner.scale = Vector3.ONE * 0.3
-	var inner_mat := inner.material_override as StandardMaterial3D
-	var grow_in := inner.create_tween()
-	grow_in.tween_property(inner, "scale", Vector3.ONE * 2.0, 0.09).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-	var out_in := inner.create_tween()
-	out_in.tween_interval(0.02)
-	out_in.tween_property(inner_mat, "albedo_color:a", 0.0, 0.10)
-	out_in.parallel().tween_property(inner_mat, "emission_energy_multiplier", 0.0, 0.10)
-
-	var body := _sphere(root, 0.46 * core, Color(1.0, 0.92, 0.76), 8.0, 0.95)
-	body.name = "FireBody"
-	body.scale = Vector3.ONE * 0.34
-	var body_mat := body.material_override as StandardMaterial3D
-	var grow := body.create_tween()
-	grow.tween_property(body, "scale", Vector3.ONE * (2.15 + float(data["scale"]) * 0.10), 0.34) \
+	var heart := _sphere(root, 0.30 * core, Color(1.0, 0.97, 0.88), 30.0, 0.95)
+	heart.name = "FireCore"
+	heart.scale = Vector3.ONE * 0.22
+	var heart_mat := heart.material_override as StandardMaterial3D
+	var grow_heart := heart.create_tween()
+	grow_heart.tween_property(heart, "scale", Vector3.ONE * 1.05, 0.16) \
 		.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-	var cool := body.create_tween()
-	cool.tween_property(body_mat, "albedo_color", hot, 0.10)
-	cool.parallel().tween_property(body_mat, "emission", hot, 0.10)
-	cool.tween_property(body_mat, "albedo_color", deep, 0.16)
-	cool.parallel().tween_property(body_mat, "emission", deep, 0.16)
-	cool.tween_property(body_mat, "albedo_color:a", 0.0, 0.12).set_delay(0.02)
-	var dim := body.create_tween()
-	dim.tween_property(body_mat, "emission_energy_multiplier", 0.6, 0.32)
+	var cool_heart := heart.create_tween()
+	cool_heart.tween_interval(0.07)
+	cool_heart.tween_property(heart_mat, "albedo_color", Color(1.0, 0.42, 0.10, 0.0), 0.22)
+	cool_heart.parallel().tween_property(heart_mat, "emission", Color(1.0, 0.30, 0.05), 0.22)
+	cool_heart.parallel().tween_property(heart_mat, "emission_energy_multiplier", 2.0, 0.22)
 
-	var shell := _sphere(root, 0.62 * core, hot, 3.2, 0.45)
-	shell.name = "FireShell"
-	shell.scale = Vector3.ONE * 0.28
-	var shell_mat := shell.material_override as StandardMaterial3D
-	var shell_grow := shell.create_tween()
-	shell_grow.tween_property(shell, "scale", Vector3.ONE * (2.8 + float(data["scale"]) * 0.2), 0.55) \
-		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	var shell_cool := shell.create_tween()
-	shell_cool.tween_property(shell_mat, "albedo_color", deep, 0.30)
-	shell_cool.tween_property(shell_mat, "albedo_color:a", 0.0, 0.30)
+	var count := clampi(_scaled(int(16.0 + 14.0 * scale)), 14, 54)
+	var puff := clampf(0.55 + 0.42 * scale, 0.7, 2.0)
+	var fire := make_puffs(count, 0.78, puff, true)
+	fire.name = "FirePieces"
+	var fp := fire.process_material as ParticleProcessMaterial
+	fp.emission_sphere_radius = 0.42 * core
+	fp.direction = Vector3(0.0, 0.8, 0.0)
+	fp.spread = 180.0
+	fp.initial_velocity_min = 2.0 + 1.6 * scale
+	fp.initial_velocity_max = 5.0 + 4.0 * scale
+	fp.gravity = Vector3(WIND.x * 0.35, 2.8 + scale, WIND.z * 0.35)
+	fp.damping_min = 1.4
+	fp.damping_max = 3.4
+	fp.scale_min = 0.55
+	fp.scale_max = 1.35
+	fp.angle_min = -180.0
+	fp.angle_max = 180.0
+	fp.angular_velocity_min = -70.0
+	fp.angular_velocity_max = 70.0
+	fp.turbulence_enabled = true
+	fp.turbulence_noise_strength = 2.2
+	fp.turbulence_noise_scale = 3.0
+	fp.turbulence_noise_speed = Vector3.ONE * 0.9
+	fp.color_ramp = _fire_ramp(hot, deep)
+	root.add_child(fire)
+	fire.emitting = true
+
+	var tongues := make_puffs(maxi(6, count / 3), 0.5, puff * 0.55, true)
+	tongues.name = "FireTongues"
+	var tp := tongues.process_material as ParticleProcessMaterial
+	tp.emission_sphere_radius = 0.30 * core
+	tp.direction = Vector3.UP
+	tp.spread = 150.0
+	tp.initial_velocity_min = 5.0 + 3.0 * scale
+	tp.initial_velocity_max = 11.0 + 6.0 * scale
+	tp.gravity = Vector3(WIND.x * 0.4, 4.0, WIND.z * 0.4)
+	tp.damping_min = 2.0
+	tp.damping_max = 4.5
+	tp.scale_min = 0.35
+	tp.scale_max = 0.9
+	tp.turbulence_enabled = true
+	tp.turbulence_noise_strength = 2.6
+	tp.turbulence_noise_scale = 2.2
+	tp.turbulence_noise_speed = Vector3.ONE * 1.2
+	tp.color_ramp = _fire_ramp(hot, deep)
+	root.add_child(tongues)
+	tongues.emitting = true
 
 	var tree := root.get_tree()
 	if tree != null:
-		tree.create_timer(0.18).timeout.connect(inner.queue_free)
-		tree.create_timer(0.50).timeout.connect(body.queue_free)
-		tree.create_timer(0.70).timeout.connect(shell.queue_free)
+		tree.create_timer(0.34).timeout.connect(heart.queue_free)
+		tree.create_timer(0.95).timeout.connect(fire.queue_free)
+		tree.create_timer(0.7).timeout.connect(tongues.queue_free)
 
-	# Hot gas thrown out of the ball, cools with it.
-	var fire := make_puffs(_scaled(int(18.0 * float(data["smoke"]) + 6.0)), 0.62, minf(1.5 + core * 0.5, 3.2), true)
-	fire.name = "FireParticles"
-	var fp := fire.process_material as ParticleProcessMaterial
-	fp.emission_sphere_radius = 0.35 * core
-	fp.direction = Vector3(0.0, 0.85, 0.0)
-	fp.spread = 85.0
-	fp.initial_velocity_min = 2.0 + core
-	fp.initial_velocity_max = 5.0 + core * 2.4
-	fp.gravity = Vector3(0.0, 2.6, 0.0)
-	fp.damping_min = 2.0
-	fp.damping_max = 4.5
-	fp.scale_min = 0.6
-	fp.scale_max = 1.5
-	var fire_ramp := Gradient.new()
-	fire_ramp.offsets = PackedFloat32Array([0.0, 0.12, 0.42, 0.78, 1.0])
-	fire_ramp.colors = PackedColorArray([
-		Color(1.0, 0.96, 0.80, 0.0),
-		Color(1.0, 0.92, 0.62, 0.95),
-		Color(hot.r, hot.g * 0.78, hot.b * 0.5, 0.85),
-		Color(deep.r, deep.g, deep.b, 0.55),
-		Color(deep.r * 0.5, deep.g * 0.4, deep.b * 0.4, 0.0),
-	])
-	fp.color_ramp = _ramp_texture(fire_ramp)
-	root.add_child(fire)
-	fire.emitting = true
-	if tree != null:
-		tree.create_timer(1.2).timeout.connect(fire.queue_free)
-
-	# Burning embers inside the ball, only for the real bangs.
-	if big or float(data["scale"]) >= 1.3:
-		FXUtil.embers(root, Vector3.UP * 0.4, Vector3.UP, _scaled(int(12.0 * float(data["scale"]))), hot)
+	if scale >= 1.0:
+		FireFX.shimmer(root.get_parent(), root.global_position + Vector3.UP * (0.7 + 0.25 * scale),
+			minf(0.6 + scale * 0.40, 1.6))
+	if scale >= 1.2:
+		FXUtil.embers(root, Vector3.UP * 0.5, Vector3.UP, _scaled(int(10.0 + 8.0 * scale)), hot)
 
 
-## One strong light for the flash. It lights the street for a moment.
+## Strong orange-white light: a hard spike that lights the street and the
+## walls, then a slower tail, so the eye sees the flash land on the world.
 static func _blast_light(root: Node3D, data: Dictionary) -> void:
 	var scale := float(data["scale"])
+	var energy := float(data["light"])
 	var light := OmniLight3D.new()
 	light.name = "BlastLight"
 	light.light_color = data["light_color"]
-	light.light_energy = float(data["light"])
-	light.omni_range = 12.0 + 12.0 * scale
-	light.omni_attenuation = 0.85
+	light.light_energy = energy
+	light.omni_range = 15.0 + 16.0 * scale
+	light.omni_attenuation = 0.8
 	light.shadow_enabled = false
-	light.light_volumetric_fog_energy = 1.6
+	light.light_volumetric_fog_energy = 2.2
 	root.add_child(light)
-	light.position = Vector3(0.0, 0.6 + scale * 0.3, 0.0)
-	var duration := 0.55 if scale > 2.0 else 0.30
+	light.position = Vector3(0.0, 0.7 + scale * 0.35, 0.0)
+
+	# A second, shorter light at street level: the pool on the ground under
+	# the ball reads even when the camera is close.
+	var low := OmniLight3D.new()
+	low.name = "BlastLightLow"
+	low.light_color = data["light_color"]
+	low.light_energy = energy * 0.45
+	low.omni_range = 10.0 + 8.0 * scale
+	low.omni_attenuation = 1.1
+	low.shadow_enabled = false
+	root.add_child(low)
+	low.position = Vector3(0.0, 0.6, 0.0)
+
+	var spike := 0.10 + 0.06 * scale
+	var tail := 0.55 + 0.10 * scale
 	var tween := light.create_tween()
-	tween.tween_property(light, "light_energy", 0.0, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tween.tween_property(light, "light_energy", energy * 0.55, spike)
+	tween.tween_property(light, "light_energy", 0.0, tail).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	var low_tween := low.create_tween()
+	low_tween.tween_property(low, "light_energy", 0.0, tail * 0.7).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	var tree := root.get_tree()
 	if tree != null:
-		tree.create_timer(duration + 0.1).timeout.connect(light.queue_free)
+		tree.create_timer(spike + tail + 0.1).timeout.connect(light.queue_free)
+		tree.create_timer(tail * 0.7 + 0.1).timeout.connect(low.queue_free)
 
 
 # --- shockwave and dust ------------------------------------------------------
@@ -527,56 +545,74 @@ static func _smoke(root: Node3D, data: Dictionary) -> void:
 	var tint: Color = data["smoke_tint"]
 	var ground := -root.global_position.y
 
-	var core := make_puffs(_scaled(int(15.0 * factor)), 4.4, minf(2.5 * scale, 5.5), false)
+	# Fewer, bigger puffs than before: each one is soft, noise eroded and
+	# depth faded, so the bank reads as volume instead of a grey card. The
+	# underside is dark and warm, the top is lighter and cooler.
+	var core := make_puffs(clampi(_scaled(int(8.0 * factor + 2.0)), 5, 16), 5.6,
+		minf(1.9 + 0.9 * scale, 4.2), false)
 	core.name = "SmokeCore"
 	var p := core.process_material as ParticleProcessMaterial
 	p.emission_sphere_radius = 0.55 * scale
-	p.direction = Vector3(0.0, 1.0, 0.0)
-	p.spread = 55.0
-	p.initial_velocity_min = 1.6 * scale
-	p.initial_velocity_max = 4.4 * scale
-	p.gravity = Vector3(WIND.x * 0.45, 1.5, WIND.z * 0.45)
-	p.damping_min = 1.2
-	p.damping_max = 2.4
-	p.scale_min = 0.55
-	p.scale_max = 1.1
-	p.color_ramp = _smoke_ramp(tint, 0.88, 0.55)
+	p.direction = Vector3.UP
+	p.spread = 62.0
+	p.initial_velocity_min = 1.3 * scale
+	p.initial_velocity_max = 3.6 * scale
+	p.gravity = Vector3(WIND.x * 0.5, 1.6, WIND.z * 0.5)
+	p.damping_min = 1.0
+	p.damping_max = 2.2
+	p.scale_min = 0.65
+	p.scale_max = 1.2
+	p.turbulence_enabled = true
+	p.turbulence_noise_strength = 1.6
+	p.turbulence_noise_scale = 4.0
+	p.turbulence_noise_speed = Vector3.ONE * 0.25
+	p.color_ramp = _smoke_ramp(tint, 0.94, 0.48)
 	root.add_child(core)
 	core.position = Vector3(0.0, 0.4 * scale, 0.0)
 	core.emitting = true
 
-	var body := make_puffs(_scaled(int(17.0 * factor)), 7.0, minf(3.2 * scale, 6.0), false)
+	var body := make_puffs(clampi(_scaled(int(10.0 * factor + 2.0)), 6, 20), 7.6,
+		minf(2.5 + 1.0 * scale, 5.2), false)
 	body.name = "SmokeBody"
 	var b := body.process_material as ParticleProcessMaterial
 	b.emission_sphere_radius = 1.0 * scale
-	b.direction = Vector3(0.0, 0.75, 0.0)
-	b.spread = 80.0
-	b.initial_velocity_min = 1.8 * scale
-	b.initial_velocity_max = 4.0 * scale
-	b.gravity = Vector3(WIND.x * 0.9, 0.95, WIND.z * 0.9)
-	b.damping_min = 0.6
-	b.damping_max = 1.7
-	b.scale_min = 0.7
-	b.scale_max = 1.5
-	b.color_ramp = _smoke_ramp(tint.lightened(0.10), 0.66, 0.55)
+	b.direction = Vector3(0.0, 0.8, 0.0)
+	b.spread = 78.0
+	b.initial_velocity_min = 1.6 * scale
+	b.initial_velocity_max = 4.2 * scale
+	b.gravity = Vector3(WIND.x * 0.95, 0.95, WIND.z * 0.95)
+	b.damping_min = 0.55
+	b.damping_max = 1.6
+	b.scale_min = 0.75
+	b.scale_max = 1.45
+	b.turbulence_enabled = true
+	b.turbulence_noise_strength = 2.1
+	b.turbulence_noise_scale = 3.2
+	b.turbulence_noise_speed = Vector3.ONE * 0.3
+	b.color_ramp = _smoke_ramp(tint.darkened(0.06), 0.70, 0.45)
 	root.add_child(body)
 	body.position = Vector3(0.0, 0.9 * scale, 0.0)
 	body.emitting = true
 
-	var outer := make_puffs(_scaled(int(11.0 * factor)), 9.0, minf(3.8 * scale, 6.5), false)
+	var outer := make_puffs(clampi(_scaled(int(5.0 * factor + 2.0)), 4, 12), 9.4,
+		minf(2.9 + 1.1 * scale, 5.8), false)
 	outer.name = "SmokeOuter"
 	var o := outer.process_material as ParticleProcessMaterial
 	o.emission_sphere_radius = 1.6 * scale
-	o.direction = Vector3(0.0, 0.45, 0.0)
+	o.direction = Vector3(0.0, 0.5, 0.0)
 	o.spread = 95.0
-	o.initial_velocity_min = 2.2 * scale
+	o.initial_velocity_min = 2.0 * scale
 	o.initial_velocity_max = 4.6 * scale
 	o.gravity = Vector3(WIND.x * 1.35, 0.55, WIND.z * 1.35)
 	o.damping_min = 0.4
 	o.damping_max = 1.2
 	o.scale_min = 0.8
-	o.scale_max = 1.8
-	o.color_ramp = _smoke_ramp(tint.lightened(0.22), 0.40, 0.60)
+	o.scale_max = 1.7
+	o.turbulence_enabled = true
+	o.turbulence_noise_strength = 2.4
+	o.turbulence_noise_scale = 2.6
+	o.turbulence_noise_speed = Vector3.ONE * 0.22
+	o.color_ramp = _smoke_ramp(tint.darkened(0.15), 0.40, 0.55)
 	root.add_child(outer)
 	outer.position = Vector3(0.0, 1.2 * scale, 0.0)
 	outer.emitting = true
@@ -588,9 +624,9 @@ static func _smoke(root: Node3D, data: Dictionary) -> void:
 
 	var tree := root.get_tree()
 	if tree != null:
-		tree.create_timer(4.9).timeout.connect(core.queue_free)
-		tree.create_timer(7.6).timeout.connect(body.queue_free)
-		tree.create_timer(9.6).timeout.connect(outer.queue_free)
+		tree.create_timer(6.2).timeout.connect(core.queue_free)
+		tree.create_timer(8.6).timeout.connect(body.queue_free)
+		tree.create_timer(11.2).timeout.connect(outer.queue_free)
 
 
 static func _smoke_ramp(tint: Color, peak: float, warm: float) -> Texture2D:
@@ -612,13 +648,17 @@ static func _smoke_ramp(tint: Color, peak: float, warm: float) -> Texture2D:
 static func _sparks(root: Node3D, data: Dictionary, profile: String) -> void:
 	var scale := float(data["scale"])
 	var hot: Color = data["hot"]
-	var amount := _scaled(int(8.0 + 20.0 * scale))
-	FXUtil.sparks(root, Vector3.ZERO, Vector3.UP, amount, Color(1.0, 0.90, 0.58))
-	FXUtil.grit(root, Vector3.ZERO, _scaled(int(10.0 + 10.0 * scale)), Color(0.35, 0.33, 0.31))
+	# Fast bright grains that fly out, slow down and fall, plus a side spray
+	# that cuts across the fireball like the reference pictures.
+	FXUtil.sparks(root, Vector3.UP * 0.3, Vector3.UP, _scaled(int(14.0 + 26.0 * scale)), Color(1.0, 0.93, 0.66))
+	if scale >= 1.0:
+		var side := Vector3(cos(randf() * TAU), 0.15, sin(randf() * TAU))
+		FXUtil.sparks(root, Vector3.UP * 0.4, side, _scaled(int(8.0 + 14.0 * scale)), Color(1.0, 0.78, 0.40))
+	FXUtil.grit(root, Vector3.ZERO, _scaled(int(14.0 + 14.0 * scale)), Color(0.35, 0.33, 0.31))
 	if profile == "rocket" or profile == "bomblet" or profile == "hammer" or profile == "sonic":
 		return
 	if profile == "nuke" or profile == "tanker" or profile == "c4":
-		FXUtil.embers(root, Vector3.UP * 0.6, Vector3.UP, _scaled(int(16.0 * scale)), hot)
+		FXUtil.embers(root, Vector3.UP * 0.8, Vector3.UP, _scaled(int(12.0 + 8.0 * scale)), hot)
 
 
 ## Shake and the white edge on the screen. Both are cut hard: nothing past
@@ -644,6 +684,8 @@ static func _screen_and_shake(parent: Node, pos: Vector3, data: Dictionary, prof
 	var flash := float(data["flash"]) * falloff
 	if flash > 0.02:
 		PostFX.screen_flash(flash)
+	if flash > 0.16:
+		PostFX.exposure_dip(flash)
 
 
 # --- building blocks ---------------------------------------------------------
@@ -688,11 +730,13 @@ static func make_puffs(amount: int, lifetime: float, size: float, additive: bool
 	particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	particles.visibility_aabb = AABB(Vector3.ONE * -70.0, Vector3.ONE * 190.0)
 	particles.emitting = false
+	last_quads += particles.amount
+	last_fill += float(particles.amount) * size * size
 	return particles
 
 
 ## A soft dot billboard material, shared by every smoke puff.
-static func smoke_material() -> StandardMaterial3D:
+static func smoke_material() -> ShaderMaterial:
 	return _smoke_material_or_create()
 
 
@@ -745,41 +789,60 @@ static func _curve_texture(curve: Curve) -> CurveTexture:
 	return texture
 
 
-static func _smoke_material_or_create() -> StandardMaterial3D:
+static func _smoke_material_or_create() -> ShaderMaterial:
 	if _smoke_material != null:
 		return _smoke_material
-	var mat := StandardMaterial3D.new()
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	mat.billboard_keep_scale = true
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_texture = _soft_dot()
-	mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.disable_receive_shadows = true
-	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	var mat := ShaderMaterial.new()
+	mat.shader = SMOKE_SHADER
+	mat.set_shader_parameter("noise_tex", _noise_texture())
+	mat.set_shader_parameter("softness", 2.4)
+	mat.set_shader_parameter("erode", 0.46)
+	mat.set_shader_parameter("warm", 0.16)
 	_smoke_material = mat
 	return _smoke_material
 
 
-static func _fire_material_or_create() -> StandardMaterial3D:
+static func _fire_material_or_create() -> ShaderMaterial:
 	if _fire_material != null:
 		return _fire_material
-	var mat := StandardMaterial3D.new()
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	mat.billboard_keep_scale = true
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_texture = _soft_dot()
-	mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.disable_receive_shadows = true
-	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	var mat := ShaderMaterial.new()
+	mat.shader = FIRE_SHADER
+	mat.set_shader_parameter("noise_tex", _noise_texture())
+	mat.set_shader_parameter("erode", 0.55)
+	mat.set_shader_parameter("softness", 0.45)
+	mat.set_shader_parameter("heat", 1.0)
 	_fire_material = mat
 	return _fire_material
+
+
+## A small tileable noise field for the fire and smoke shaders. Built once,
+## on the CPU, so the first blast still does not wait on a GPU texture.
+static func _noise_texture() -> Texture2D:
+	if _noise_tex != null:
+		return _noise_tex
+	var noise := FastNoiseLite.new()
+	noise.seed = 7
+	noise.frequency = 0.045
+	noise.fractal_octaves = 3
+	# Seamless, because the shaders wrap the tile at UV 1.6 and 3.1.
+	var image := noise.get_seamless_image(128, 128, false, false, true)
+	image.convert(Image.FORMAT_RGBA8)
+	_noise_tex = ImageTexture.create_from_image(image)
+	return _noise_tex
+
+
+static func _fire_ramp(hot: Color, deep: Color) -> Texture2D:
+	var gradient := Gradient.new()
+	gradient.offsets = PackedFloat32Array([0.0, 0.10, 0.30, 0.58, 0.82, 1.0])
+	gradient.colors = PackedColorArray([
+		Color(1.0, 0.98, 0.92, 0.0),
+		Color(1.0, 0.97, 0.85, 1.0),
+		Color(1.0, 0.88, 0.45, 1.0),
+		Color(hot.r, hot.g * 0.72, hot.b * 0.35, 0.92),
+		Color(deep.r, deep.g * 0.55, deep.b, 0.55),
+		Color(0.10, 0.02, 0.0, 0.0),
+	])
+	return _ramp_texture(gradient)
 
 
 static func _hot_material_or_create() -> StandardMaterial3D:
