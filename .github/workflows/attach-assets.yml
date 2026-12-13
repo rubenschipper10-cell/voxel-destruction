@@ -13,10 +13,10 @@ jobs:
       - name: fetch and verify
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o VoxelDestruction.exe 'https://tmpfiles.org/dl/wEAmSmSCVs7E/voxeldestruction.exe'
-          curl -fsSL --retry 3 -o voxel-destruction-v0.10.0-win.zip 'https://tmpfiles.org/dl/wEALSES7Uj1C/voxel-destruction-v0.10.0-win.zip'
-          curl -fsSL --retry 3 -o version.json 'https://tmpfiles.org/dl/wBAeSNSOU99g/version.json'
-          curl -fsSL --retry 3 -o voxel-destruction-0.10.0.tar.gz 'https://tmpfiles.org/dl/wwAgSxScLAQj/source3.tar.gz'
+          curl -fsSL --retry 3 -o VoxelDestruction.exe 'https://tmpfiles.org/dl/1797201499.64b2a2599af349ed/wEAmSmSCVs7E/voxeldestruction.exe'
+          curl -fsSL --retry 3 -o voxel-destruction-v0.10.0-win.zip 'https://tmpfiles.org/dl/1797201499.3f226b35af3062fc/wEALSES7Uj1C/voxel-destruction-v0.10.0-win.zip'
+          curl -fsSL --retry 3 -o version.json 'https://tmpfiles.org/dl/1797201499.5e223f0f3d9a609f/wBAeSNSOU99g/version.json'
+          curl -fsSL --retry 3 -o voxel-destruction-0.10.0.tar.gz 'https://tmpfiles.org/dl/1797201500.a0643ff8490434b6/wwAgSxScLAQj/source3.tar.gz'
           echo '2972d29c90dd1b8e3108485e569456a2  VoxelDestruction.exe' | md5sum -c -
           echo '4bc9d2347496002025e7e88ae69f4333  voxel-destruction-v0.10.0-win.zip' | md5sum -c -
           echo 'a81ddfb39fe32fd61a0e66e9d5b43eb0  version.json' | md5sum -c -
