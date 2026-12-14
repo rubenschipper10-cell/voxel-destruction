@@ -6,8 +6,6 @@ The project source is in this repo as loose files: `project.godot`, `scenes/`,
 `scripts/`, `shaders/`, `audio/`, `tools/` and the docs.
 Open `project.godot` in Godot 4.8 to read or run it.
 
-The older source archives are in `source/`.
-
 Headless checks:
 
 ```
