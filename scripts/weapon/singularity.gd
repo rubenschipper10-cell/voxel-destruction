@@ -4,8 +4,9 @@ extends Node3D
 ## Gravity well. A slow violet orb sticks to a surface, then pulls for 1.5 s:
 ## real debris bodies and props are dragged inward, the structure around it is
 ## carved away in steps and cracks run out, so a wall peels toward the point.
-## It ends in a quiet inward crump and a short pressure pulse, with no fire.
-## This weapon is dark and heavy on purpose; it is not a bigger nuke.
+## The new rubble is spawned at rest and immediately dragged in; it is never
+## thrown outward like a blast. It ends in a quiet inward crump and a short
+## pressure pulse, with no fire. This weapon is dark and heavy on purpose.
 
 const SPEED := 18.0
 const RANGE := 25.0
@@ -25,7 +26,6 @@ var _travelled := 0.0
 var _pull_elapsed := 0.0
 var _pull_clock := 0.0
 var _carve_i := 0
-var _bodies := 0
 var _done := false
 var _t := 0.0
 
@@ -104,9 +104,9 @@ func _start_pull() -> void:
 func _pull() -> void:
 	var centre := global_position
 	if _debris != null and is_instance_valid(_debris):
-		_bodies += int(_debris.call("pull", centre, PULL_RADIUS, PULL_STRENGTH))
+		_debris.call("pull", centre, PULL_RADIUS, PULL_STRENGTH)
 	if _props != null and is_instance_valid(_props):
-		_bodies += int(_props.call("pull", centre, PULL_RADIUS, PULL_STRENGTH))
+		_props.call("pull", centre, PULL_RADIUS, PULL_STRENGTH)
 	_shake(0.05, 10.0)
 
 
@@ -117,7 +117,9 @@ func _carve() -> void:
 	var radius: float = CARVE_RADII[mini(_carve_i, CARVE_RADII.size() - 1)]
 	var result := _world.destroy_sphere(global_position, radius)
 	if _debris != null and int(result["count"]) > 0:
-		_debris.call("spawn_rubble_fast", result["positions"], result["materials"], global_position, 0.9)
+		# No outward impulse: the well must pull, not blow. The new pieces
+		# start at rest and the next pull tick drags them toward the centre.
+		_debris.call("spawn_rubble_fast", result["positions"], result["materials"], global_position, 0.0)
 	if _carve_i == 1:
 		# Cracks run out while the material is sucked away.
 		var dirs: Array[Vector3] = []
@@ -126,7 +128,7 @@ func _carve() -> void:
 			dirs.append(Vector3(cos(a), 0.28 * sin(float(i) * 1.7), sin(a)).normalized())
 		var cracks := _world.destroy_lines(global_position, dirs, 6.0, 0.10, 0.0, 90)
 		if _debris != null and int(cracks["count"]) > 0:
-			_debris.call("spawn_rubble_fast", cracks["positions"], cracks["materials"], global_position, 0.4)
+			_debris.call("spawn_rubble_fast", cracks["positions"], cracks["materials"], global_position, 0.0)
 	_carve_i += 1
 	_shake(0.16, 13.0)
 
@@ -136,12 +138,12 @@ func _collapse() -> void:
 		return
 	_done = true
 	if _debris != null:
-		_bodies += int(_debris.call("pull", global_position, 9.0, 3.5))
+		_debris.call("pull", global_position, 9.0, 3.5)
 		_debris.call("shockwave", global_position, 5.0, 4.0)
 	if _world != null:
 		var crush := _world.destroy_sphere(global_position, CRUSH_RADIUS)
 		if int(crush["count"]) > 0 and _debris != null:
-			_debris.call("spawn_rubble_fast", crush["positions"], crush["materials"], global_position, 1.3)
+			_debris.call("spawn_rubble_fast", crush["positions"], crush["materials"], global_position, 0.0)
 		var pulse := _world.destroy_shell(global_position, CRUSH_RADIUS, PULSE_RADIUS, 260, true)
 		if int(pulse["count"]) > 0 and _debris != null:
 			_debris.call("spawn_rubble_fast", pulse["positions"], pulse["materials"], global_position, 0.8)
@@ -153,10 +155,6 @@ func _collapse() -> void:
 	Sfx.play("singularity_crump", global_position, 6.0, 0.9)
 	_shake(0.55, 16.0)
 	get_tree().create_timer(1.1).timeout.connect(queue_free)
-
-
-func bodies_pulled() -> int:
-	return _bodies
 
 
 func state_text() -> String:

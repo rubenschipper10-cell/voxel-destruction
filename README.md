@@ -46,14 +46,16 @@ destruction the old seven could not do.
 | 9 | Tunnel Torpedo | A fast round that levels out on the ground or a floor and bores 7 m under the surface at 11 m/s, leaving a 1.7 m open tunnel. It trails dust, rumbles, and makes thin cracks with dust above it as it passes. At the end it blows a 4.4 m chamber and cuts a 13 x 13 x 2.4 m pit, so a building over it loses its ground and falls in. Two rounds can go back to back for a longer tunnel. | 46 m/s on the way in; 2 rounds, 7 s reload after both |
 
 One smoke run on the same headless VM: the Singularity removed 501 cells,
-made 100 debris pieces and pulled 32 loose bodies inward, with a worst frame of
-13.79 ms and p95 of 6.94 ms. The torpedo cut 66 cells through a wall in its
-weapon test. Fired under the wooden house it dropped 1,223 cells, the column at
-the house centre fell from 5.2 m to 0.0 m, the tunnel and chamber stayed open
-and no cell hung over the hole; that heavy shot had a worst frame of 82.80 ms
-and p95 of 24.05 ms (the wall shot: 35.38 / 8.33 ms). The smoke gates are
-12 bodies pulled, 160 ms worst and 40 ms p95, so both pass. Read p95 as the
-cost; one run of the under-house shot earlier hit 133 ms.
+made 83 debris pieces and pulled 33 loose bodies inward, with 14 of them
+measured closer to the well. Its worst frame was 32.95 ms and its p95 was
+12.74 ms. The torpedo cut 62 cells through a wall in its weapon test. Fired
+under the wooden house it dropped 1,215 cells, the column at the house centre
+fell from 5.2 m to 0.0 m, the tunnel mouth, tunnel and chamber stayed open and
+no cell hung over the hole. That heavy shot had a worst frame of 121.85 ms and
+p95 of 33.17 ms (the wall shot: 65.55 / 14.46 ms). The smoke gates are 12
+bodies pulled, 8 pulled inward, 160 ms worst and 40 ms p95, so both pass. The
+under-house worst swings between runs (79 to 135 ms in these runs); read p95 as
+the cost.
 
 Recoil is separate from screen shake, so a shot still kicks the aim at SHAKE 0.
 The rocket, C4, nuke and grenade have a muzzle flash, a light and their own

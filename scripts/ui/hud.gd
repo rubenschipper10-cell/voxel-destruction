@@ -78,7 +78,7 @@ func setup_weapons(entries: Array) -> void:
 		_chips.add_child(bg)
 		_slots.append(bg)
 
-		var label := _make_label("%s  %s" % [entries[i]["key"], entries[i]["short"]], 13)
+		var label := _make_label("%s  %s" % [entries[i]["key"], entries[i]["short"]], 12)
 		label.position = Vector2(i * 81.0, 7.0)
 		label.size = Vector2(77.0, 20.0)
 		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

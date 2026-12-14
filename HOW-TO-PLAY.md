@@ -153,7 +153,7 @@ heap, so a big battle does not slow the game down.
 ## If something does not work
 
 - **The window opens and closes at once.** Check that the file is a complete
-  download of 104,785,768 bytes. Download it again if it is smaller.
+  download of 104,786,632 bytes. Download it again if it is smaller.
 - **The game starts but the screen is black.** Your graphics card needs
   Vulkan. Update your graphics driver.
 - **The game is slow.** Press Esc and pick a lower preset in GRAPHICS. If the

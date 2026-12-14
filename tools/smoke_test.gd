@@ -430,6 +430,11 @@ func _run_weapons() -> void:
 			if pulled < 12:
 				push_error("smoke: the singularity pulled only %d bodies" % pulled)
 				_failed = true
+			var inward := int(_debris.call("pulled_inward"))
+			print("smoke: singularity inward=%d" % inward)
+			if inward < 8:
+				push_error("smoke: only %d pulled bodies moved closer to the well" % inward)
+				_failed = true
 		if i == 7 or i == 8:
 			var worst := _max_delta * 1000.0
 			var p95 := _frame_p95()
@@ -670,11 +675,12 @@ func _test_torpedo_drop() -> void:
 
 	var fell := _world.collapsed_total - fell_before
 	var top_after := _column_top(x, z)
+	var entry := _world.cell_material_at(Vector3(34.0, 1.3, 11.6))
 	var tunnel := _world.cell_material_at(Vector3(34.0, 0.5, 15.0))
 	var chamber := _world.cell_material_at(Vector3(34.0, 0.5, 21.0))
 	var floating := _world.floating_cells(AABB(Vector3(28.0, 0.0, 11.0), Vector3(12.0, 10.0, 12.0)))
-	print("smoke: torpedo drop fell=%d top=%.1f->%.1f tunnel=%d chamber=%d floating=%d" % [
-		fell, top_before, top_after, tunnel, chamber, floating,
+	print("smoke: torpedo drop fell=%d top=%.1f->%.1f entry=%d tunnel=%d chamber=%d floating=%d" % [
+		fell, top_before, top_after, entry, tunnel, chamber, floating,
 	])
 	if fell < 100:
 		push_error("smoke: the house did not fall after the torpedo (%d cells)" % fell)
@@ -682,8 +688,8 @@ func _test_torpedo_drop() -> void:
 	if top_after >= top_before - 0.8:
 		push_error("smoke: the house roof did not drop (%.1f -> %.1f)" % [top_before, top_after])
 		_failed = true
-	if tunnel != 0 or chamber != 0:
-		push_error("smoke: the tunnel or chamber is not open (tunnel=%d chamber=%d)" % [tunnel, chamber])
+	if entry != 0 or tunnel != 0 or chamber != 0:
+		push_error("smoke: the tunnel mouth or the chamber is not open (entry=%d tunnel=%d chamber=%d)" % [entry, tunnel, chamber])
 		_failed = true
 	if floating > 0:
 		push_error("smoke: %d cells hang over the torpedo hole" % floating)

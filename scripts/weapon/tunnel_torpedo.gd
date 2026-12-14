@@ -5,7 +5,7 @@ extends Node3D
 ## for 7 m under the surface, carving a tunnel 1.7 m wide behind it. A floor
 ## hit makes it level out, so it runs just below the surface instead of diving
 ## out of the world. Dust, a rumble and thin cracks above the path show where
-## it is. It ends with a 3.2 m chamber. The tunnel stays open.
+## it is. It ends with a 4.4 m chamber. The tunnel stays open.
 
 const SPEED := 46.0
 const BORE_SPEED := 11.0
@@ -29,10 +29,8 @@ var _last_crack := 0.0
 var _carve_pos := Vector3.ZERO
 var _start := Vector3.ZERO
 var _under_ground := false
-var _t := 0.0
 
 var _model: Node3D
-var _waterline := 0.0
 var _world: VoxelWorld
 var _debris: Node
 var _props: Node
@@ -54,7 +52,6 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if _done:
 		return
-	_t += delta
 	if _flying:
 		_fly(delta)
 		return
@@ -72,10 +69,21 @@ func _fly(delta: float) -> void:
 		_enter(hit["position"], hit["normal"])
 		return
 	if _life <= 0.0:
-		_enter(global_position, Vector3.UP)
+		# A shot into open sky must not become an underground shot and cut a
+		# pit under nothing. It fizzles out in the air.
+		_fizzle()
 		return
 	global_position = to
 	_aim()
+
+
+func _fizzle() -> void:
+	_done = true
+	_flying = false
+	var scene := get_tree().current_scene
+	if scene != null:
+		BlastFX.spawn_smoke(scene, global_position, 0.25)
+	queue_free()
 
 
 func _enter(point: Vector3, normal: Vector3) -> void:
@@ -224,6 +232,14 @@ func _drop_site(centre: Vector3) -> void:
 		Vector3(centre.x - 6.6, 2.4, centre.z - 6.6),
 		Vector3(13.2, 6.0, 13.2)
 	)
+	# One support pass over the whole undermined footprint. Splitting it lets an
+	# unprocessed part keep stale side support and bridge the hole. The whole
+	# box has no ground in it, so every cell that lost support comes down, with
+	# the normal lean, collapse sound, shake and dust.
+	var collapse := get_tree().get_first_node_in_group("collapse_manager")
+	if collapse != null and collapse.has_method("collapse_now"):
+		collapse.call("collapse_now", site)
+		return
 	var fall := _world.collapse_box(site, 900)
 	if int(fall["cells"]) > 0 and _debris != null:
 		_debris.call("spawn_chunks", fall["groups"], Vector3.ZERO, 0.0)
@@ -248,7 +264,11 @@ func _aim() -> void:
 	if _flying and velocity.length_squared() > 0.01:
 		target = global_position + velocity.normalized()
 	if not global_position.is_equal_approx(target):
-		look_at(target, Vector3.UP)
+		var aim := (target - global_position).normalized()
+		var up := Vector3.UP
+		if absf(aim.dot(up)) > 0.999:
+			up = Vector3.RIGHT
+		look_at(target, up)
 
 
 func _shake(amount: float, radius: float) -> void:

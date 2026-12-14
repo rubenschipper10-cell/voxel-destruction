@@ -38,6 +38,24 @@ func _ready() -> void:
 		world.region_destroyed.connect(_on_region_destroyed)
 
 
+## A weapon can ask for one support pass over a whole footprint. The whole box
+## is checked at once, so no part can keep a stale side cell as support. The
+## pieces get the normal lean, collapse sound, shake and dust.
+func collapse_now(box: AABB) -> void:
+	if world == null or debris == null:
+		return
+	var result := world.collapse_box(box, 900)
+	var count := int(result["cells"])
+	if count <= 0:
+		return
+	var centre := box.get_center()
+	debris.call("spawn_chunks", result["groups"], _lean_dir(box, centre), 0.0)
+	if count >= 25:
+		Sfx.play("collapse", centre, -3.0 + minf(float(count) * 0.02, 5.0), 0.9)
+		_shake(0.45, centre)
+	BlastFX.spawn_dust_cloud(get_tree().current_scene, centre, 1.6)
+
+
 func _on_region_destroyed(box: AABB) -> void:
 	if box.size.length_squared() < 0.0001:
 		return

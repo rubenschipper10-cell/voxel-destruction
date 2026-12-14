@@ -1,10 +1,11 @@
 class_name WeaponSystem
 extends Node3D
 
-## The seven weapons on keys 1-7. Every weapon removes real voxels and spawns
+## The nine weapons on keys 1-9. Every weapon removes real voxels and spawns
 ## real rubble. Cooldowns, ammo and the C4 charges live here; the HUD shows
-## the active weapon, its key, its ammo, its cooldown and the seven slots.
-## 1 hammer, 2 rocket, 3 C4, 4 nuke, 5 sonic, 6 cluster bomb, 7 grenade.
+## the active weapon, its key, its ammo, its cooldown and the nine slots.
+## 1 hammer, 2 rocket, 3 C4, 4 nuke, 5 sonic, 6 cluster bomb, 7 grenade,
+## 8 singularity, 9 tunnel torpedo.
 
 const PROJECTILE := preload("res://scripts/weapon/projectile.gd")
 const C4_CHARGE := preload("res://scripts/weapon/c4_charge.gd")
@@ -75,8 +76,8 @@ const WEAPONS := [
 	{"name": "Sonic Gun", "short": "Sonic", "key": "5", "cooldown": SONIC_COOLDOWN, "info": "Line of force"},
 	{"name": "Cluster Bomb", "short": "Cluster", "key": "6", "cooldown": CLUSTER_RELOAD, "info": "12 bomblets"},
 	{"name": "Grenade", "short": "Grenade", "key": "7", "cooldown": GRENADE_RELOAD, "info": "Bounces, 1.8 s fuse"},
-	{"name": "Singularity", "short": "Gravity", "key": "8", "cooldown": SING_INTERVAL, "info": "Pulls, then crushes"},
-	{"name": "Tunnel Torpedo", "short": "Tunnel", "key": "9", "cooldown": TORP_INTERVAL, "info": "Bores, then chambers"},
+	{"name": "Singularity", "short": "SING", "key": "8", "cooldown": SING_INTERVAL, "info": "Pulls, then crushes"},
+	{"name": "Tunnel Torpedo", "short": "TORP", "key": "9", "cooldown": TORP_INTERVAL, "info": "Bores, then chambers"},
 ]
 
 const MAG := [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG, SING_MAG, TORP_MAG]

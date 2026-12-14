@@ -646,15 +646,7 @@ func destroy_box(box: AABB, budget := 4000) -> Dictionary:
 				if _grid[idx] != 0:
 					_take_cell(gx, gy, gz, positions, materials)
 				idx += 1
-	var result := _result(positions, materials)
-	# A flat pit has a sharp top: everything just above it is outside the
-	# removed box and would keep its old support. Grow the support region up
-	# so the house above the pit is recomputed and falls.
-	if not positions.is_empty() and not _quiet:
-		var grown := _bounds_of(positions)
-		grown.size.y += 8.0
-		region_destroyed.emit(grown)
-	return result
+	return _result(positions, materials)
 
 
 ## Thin lines of force. The sonic gun sends one long line and the grenade

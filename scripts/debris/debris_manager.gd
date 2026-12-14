@@ -1075,6 +1075,9 @@ func shockwave(pos: Vector3, radius: float, strength: float) -> void:
 
 var _pulled_total := 0
 var _pulled_ids := {}
+var _pulled_first := {}
+var _pulled_inward_ids := {}
+var _pulled_centre := Vector3.ZERO
 
 
 ## A gravity well drags live bodies toward a point. Settled heaps stay put.
@@ -1082,6 +1085,7 @@ var _pulled_ids := {}
 func pull(pos: Vector3, radius: float, strength: float) -> int:
 	if radius <= 0.0 or strength <= 0.0:
 		return 0
+	_pulled_centre = pos
 	var radius_sq := radius * radius
 	var pulled := 0
 	for body in _active:
@@ -1096,18 +1100,29 @@ func pull(pos: Vector3, radius: float, strength: float) -> int:
 				continue
 			body.freeze = false
 		body.sleeping = false
-		var falloff := 1.0 - sqrt(dist_sq) / radius
+		var dist := sqrt(dist_sq)
+		var falloff := 1.0 - dist / radius
 		body.apply_central_impulse(offset.normalized() * strength * falloff * body.mass)
 		pulled += 1
 		var id := body.get_instance_id()
+		if _pulled_first.has(id):
+			if dist < float(_pulled_first[id]) - 0.10:
+				_pulled_inward_ids[id] = true
 		if not _pulled_ids.has(id):
 			_pulled_ids[id] = true
 			_pulled_total += 1
+			_pulled_first[id] = dist
 	return pulled
 
 
 func pulled_total() -> int:
 	return _pulled_total
+
+
+## How many of the pulled bodies are closer to the well than when it first
+## touched them. This is the proof that the well pulls instead of blows.
+func pulled_inward() -> int:
+	return _pulled_inward_ids.size()
 
 
 func _ignite(pos: Vector3, radius: float) -> void:
@@ -1145,6 +1160,11 @@ func reset_all() -> void:
 	_spawned_total = 0
 	_split_total = 0
 	_settled_total = 0
+	_pulled_total = 0
+	_pulled_ids.clear()
+	_pulled_first.clear()
+	_pulled_inward_ids.clear()
+	_pulled_centre = Vector3.ZERO
 	_rubble_made = 0
 	_barrel_explosions = 0
 	_impacts = 0
