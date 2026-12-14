@@ -19,6 +19,29 @@ const UNKNOWN := 255
 const MAX_SUPPORT := 60
 const BARREL_REACH := 1.4
 
+## A hit leaves a damaged rim, not a clean cut. Damage runs from 0 to 2: a
+## cracked cell is easier to remove on the next hit, and badly cracked concrete
+## and wood carry less span. The darker colour makes the crack visible, and
+## RESET MAP clears both the damage and the colour.
+const MAX_DAMAGE := 2
+const DAMAGE_TINT := [1.0, 0.78, 0.58]
+const DAMAGE_BLAST := [0.0, 0.18, 0.30]
+const DAMAGE_SPAN := [1.0, 0.94, 0.82]
+## A blast can remove thousands of cells. Crack a spread sample of the rim,
+## not every neighbour, so the pass stays inside the frame budget.
+const RIM_CRACK_MAX := 900
+const RIM_DUST_MIN := 24
+const RIM_DUST_COOLDOWN := 0.4
+## A dark crack is cheap to draw but not free. Tint a slice of the queue each
+## frame, so a nuke stage never pays for the whole rim in its damage frame.
+const TINT_PER_FRAME := 240
+const TINT_QUEUE_MAX := 8000
+const NEIGHBOURS := [
+	Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
+	Vector3i(0, 1, 0), Vector3i(0, -1, 0),
+	Vector3i(0, 0, 1), Vector3i(0, 0, -1),
+]
+
 ## Horizontal bridge length each material can carry without a column below.
 ## Concrete floors span a room, brick walls only a small arch.
 const SPAN := {
@@ -48,6 +71,13 @@ var _support := PackedByteArray()
 ## Extra load a gravity well puts on the support map. It stays until reset, so
 ## a heavy metal frame that loses its base really comes down.
 var _strain := PackedFloat32Array()
+## Crack level per cell. 0 is sound, 1 is cracked, 2 is badly cracked.
+var _damage := PackedByteArray()
+var _cracked_total := 0
+var _rim_dust_cooldown := 0.0
+## Pending crack colours: x, y, z and the crack level.
+var _tint_queue: Array[Vector4] = []
+var _tint_cursor := 0
 var _initial_grid := PackedByteArray()
 var _initial_support := PackedByteArray()
 var _destroyed_above := 0
@@ -64,6 +94,8 @@ func _ready() -> void:
 	add_to_group("voxel_world")
 	_rng.randomize()
 	_cells.resize(WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z)
+	_damage.resize(WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z)
+	_damage.fill(0)
 	CityGenerator.build(self)
 	_build_chunks()
 	_grid = _cells
@@ -79,6 +111,29 @@ func _ready() -> void:
 					destroyable_total += 1
 	_initial_grid = _grid.duplicate()
 	_initial_support = _support.duplicate()
+
+
+func _process(delta: float) -> void:
+	if _rim_dust_cooldown > 0.0:
+		_rim_dust_cooldown = maxf(0.0, _rim_dust_cooldown - delta)
+	if _tint_queue.is_empty():
+		return
+	var end := mini(_tint_queue.size(), _tint_cursor + TINT_PER_FRAME)
+	while _tint_cursor < end:
+		var job := _tint_queue[_tint_cursor]
+		_tint_cursor += 1
+		var gx := int(job.x)
+		var gy := int(job.y)
+		var gz := int(job.z)
+		var mat := cell_material(gx, gy, gz)
+		if mat == 0:
+			continue
+		var base := VoxelMaterials.color_of(mat)
+		var factor := float(DAMAGE_TINT[mini(MAX_DAMAGE, int(job.w))])
+		tint_cell(gx, gy, gz, Color(base.r * factor, base.g * factor, base.b * factor))
+	if _tint_cursor >= _tint_queue.size():
+		_tint_queue.clear()
+		_tint_cursor = 0
 
 
 # --- generation helpers ------------------------------------------------------
@@ -210,6 +265,9 @@ func is_supported_cell(gx: int, gy: int, gz: int) -> bool:
 		return false
 	var value := float(raw) + _strain[i]
 	var span := float(SPAN.get(mat, 4))
+	var dmg := int(_damage[i])
+	if dmg > 0 and (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD):
+		span *= float(DAMAGE_SPAN[dmg])
 	if float(value) > span:
 		return false
 	if float(value) <= span * 0.55:
@@ -429,11 +487,12 @@ func destroy_sphere(center: Vector3, radius: float) -> Dictionary:
 			var idx := lo + xs * gy + layer * gz
 			for gx in range(lo, hi + 1):
 				var mat := _grid[idx]
+				var dmg := int(_damage[idx])
 				idx += 1
 				if mat == 0:
 					continue
 				var dist := Vector3((gx + 0.5) * CELL, (gy + 0.5) * CELL, (gz + 0.5) * CELL).distance_to(center)
-				var limit := radius * VoxelMaterials.resistance(mat)
+				var limit := radius * VoxelMaterials.resistance(mat) * _damage_factor(dmg)
 				if dist > limit * (0.86 + 0.28 * _rng.randf()):
 					continue
 				_take_cell(gx, gy, gz, positions, materials)
@@ -519,6 +578,7 @@ func destroy_shell(center: Vector3, inner: float, outer: float, budget := 700, i
 				if positions.size() >= budget:
 					break
 				var mat := _grid[idx]
+				var dmg := int(_damage[idx])
 				idx += 1
 				if mat == 0:
 					continue
@@ -530,7 +590,7 @@ func destroy_shell(center: Vector3, inner: float, outer: float, budget := 700, i
 					continue
 				var limit := outer
 				if not ignore_resistance:
-					limit *= VoxelMaterials.resistance(mat)
+					limit *= VoxelMaterials.resistance(mat) * _damage_factor(dmg)
 				if dist_sq > limit * limit:
 					continue
 				_take_cell(gx, gy, gz, positions, materials)
@@ -557,6 +617,7 @@ func destroy_disc(center: Vector3, normal: Vector3, radius: float, depth: float,
 				var mat := cell_material(gx, gy, gz)
 				if mat == 0:
 					continue
+				var dmg := damage_at_cell(gx, gy, gz)
 				var p := _cell_pos(gx, gy, gz)
 				var off := p - center
 				if mat == VoxelMaterials.GLASS and off.length_squared() <= glass_sq:
@@ -565,7 +626,7 @@ func destroy_disc(center: Vector3, normal: Vector3, radius: float, depth: float,
 				var along := off.dot(n)
 				if along > 0.35 or along < -depth:
 					continue
-				var limit := radius * (0.85 + 0.30 * _rng.randf())
+				var limit := radius * _damage_factor(dmg) * (0.85 + 0.30 * _rng.randf())
 				if off.length_squared() > limit * limit:
 					continue
 				_take_cell(gx, gy, gz, positions, materials)
@@ -600,6 +661,7 @@ func destroy_impact(center: Vector3, normal: Vector3, radius: float, depth: floa
 				var mat := cell_material(gx, gy, gz)
 				if mat == 0:
 					continue
+				var dmg := damage_at_cell(gx, gy, gz)
 				var off := _cell_pos(gx, gy, gz) - center
 				var along := off.dot(n)
 				if along > 0.25 or along < -depth:
@@ -608,7 +670,7 @@ func destroy_impact(center: Vector3, normal: Vector3, radius: float, depth: floa
 				var take := false
 				if along >= -depth:
 					var t := clampf((along + depth) / maxf(depth, 0.01), 0.0, 1.0)
-					var cone := radius * (0.30 + 0.70 * t)
+					var cone := radius * _damage_factor(dmg) * (0.30 + 0.70 * t)
 					if perp_sq <= cone * cone:
 						take = true
 				if not take and absf(along) <= 0.22 and perp_sq >= crack_root * crack_root and perp_sq <= crack_tip * crack_tip:
@@ -816,6 +878,28 @@ func strain_at_cell(gx: int, gy: int, gz: int) -> float:
 	return _strain[_idx(gx, gy, gz)]
 
 
+## Crack level of one cell: 0 sound, 1 cracked, 2 badly cracked.
+func damage_at_cell(gx: int, gy: int, gz: int) -> int:
+	if not in_bounds(gx, gy, gz):
+		return 0
+	return int(_damage[_idx(gx, gy, gz)])
+
+
+func damage_at(pos: Vector3) -> int:
+	return damage_at_cell(int(floor(pos.x / CELL)), int(floor(pos.y / CELL)), int(floor(pos.z / CELL)))
+
+
+## How much a crack widens the next blast: 1.0 for a sound cell, up to 1.3
+## for a badly cracked one. Kept in one place so every carve path agrees.
+func _damage_factor(level: int) -> float:
+	return 1.0 + float(DAMAGE_BLAST[mini(MAX_DAMAGE, maxi(0, level))])
+
+
+## Cells that carry a crack. The number only grows until RESET MAP.
+func cracked_count() -> int:
+	return _cracked_total
+
+
 func _cell_pos(gx: int, gy: int, gz: int) -> Vector3:
 	return Vector3((gx + 0.5) * CELL, (gy + 0.5) * CELL, (gz + 0.5) * CELL)
 
@@ -835,7 +919,9 @@ func _remove_cell(gx: int, gy: int, gz: int) -> int:
 	var mat := chunk.clear_global_cell(gx, gy, gz)
 	if mat == 0:
 		return 0
-	_grid[_idx(gx, gy, gz)] = 0
+	var i := _idx(gx, gy, gz)
+	_grid[i] = 0
+	_damage[i] = 0
 	if gy > GROUND_TOP:
 		_destroyed_above += 1
 	return mat
@@ -857,9 +943,59 @@ func tint_cell(gx: int, gy: int, gz: int, color: Color) -> void:
 		chunk.tint_global_cell(gx, gy, gz, color)
 
 
+## Every cut leaves a cracked rim. The rim darkens, gives way sooner on the
+## next hit and, when badly cracked, carries less span. The samples are spread
+## over the removed cells, so a wide blast cracks its whole rim for a bounded
+## cost instead of scanning every removed cell six times.
+func _crack_rim(positions: Array[Vector3]) -> void:
+	if positions.is_empty():
+		return
+	var samples := mini(positions.size(), 480)
+	var step := maxi(1, int(ceil(float(positions.size()) / float(samples))))
+	var fresh := {}
+	for pi in range(0, positions.size(), step):
+		var p: Vector3 = positions[pi]
+		var gx0 := int(floor(p.x / CELL))
+		var gy0 := int(floor(p.y / CELL))
+		var gz0 := int(floor(p.z / CELL))
+		for d in NEIGHBOURS:
+			var gx: int = gx0 + d.x
+			var gy: int = gy0 + d.y
+			var gz: int = gz0 + d.z
+			if not in_bounds(gx, gy, gz):
+				continue
+			var i := _idx(gx, gy, gz)
+			if _grid[i] == 0 or int(_damage[i]) >= MAX_DAMAGE or fresh.has(i):
+				continue
+			fresh[i] = Vector3i(gx, gy, gz)
+			if fresh.size() >= RIM_CRACK_MAX:
+				break
+		if fresh.size() >= RIM_CRACK_MAX:
+			break
+	if fresh.is_empty():
+		return
+	var sum := Vector3.ZERO
+	for i in fresh:
+		var c: Vector3i = fresh[i]
+		var level := mini(MAX_DAMAGE, int(_damage[i]) + 1)
+		_damage[i] = level
+		if level == 1:
+			_cracked_total += 1
+		if _tint_queue.size() < TINT_QUEUE_MAX:
+			_tint_queue.append(Vector4(c.x, c.y, c.z, level))
+		sum += _cell_pos(c.x, c.y, c.z)
+	if fresh.size() < RIM_DUST_MIN or _rim_dust_cooldown > 0.0:
+		return
+	_rim_dust_cooldown = RIM_DUST_COOLDOWN
+	var scene := get_tree().current_scene
+	if scene != null:
+		BlastFX.spawn_dust_cloud(scene, sum / float(fresh.size()), clampf(0.4 + float(fresh.size()) * 0.0015, 0.4, 1.2))
+
+
 func _result(positions: Array[Vector3], materials: PackedByteArray) -> Dictionary:
 	var count := positions.size()
 	if count > 0:
+		_crack_rim(positions)
 		destroyed_total += count
 		cells_destroyed.emit(destroyed_total)
 		if not _quiet:
@@ -936,6 +1072,11 @@ func reset_map() -> void:
 	_grid = _initial_grid.duplicate()
 	_support = _initial_support.duplicate()
 	_strain.fill(0.0)
+	_damage.fill(0)
+	_cracked_total = 0
+	_rim_dust_cooldown = 0.0
+	_tint_queue.clear()
+	_tint_cursor = 0
 	destroyed_total = 0
 	collapsed_total = 0
 	_destroyed_above = 0

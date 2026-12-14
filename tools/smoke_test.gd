@@ -302,8 +302,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.12.1" or Updater.compare_versions("0.12.1", running) != 0:
-		push_error("smoke: running version is not 0.12.1 (%s)" % running)
+	if running != "0.13.0" or Updater.compare_versions("0.13.0", running) != 0:
+		push_error("smoke: running version is not 0.13.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -419,10 +419,12 @@ func _run_weapons() -> void:
 			_frames.clear()
 			_measuring = true
 			_debris.call("reset_stats")
-		if i == 7:
-			_seed_pull_bodies(SPOTS[i])
-			await _wait(0.20)
 		await _fire_weapon(i)
+		if i == 7:
+			# Seed after the orb has stuck, so the fresh bodies meet the active
+			# pull instead of settling on the street first.
+			await _wait(0.30)
+			_seed_pull_bodies(SPOTS[i])
 		await _wait(WAITS[i])
 		if i == 3 or i == 7 or i == 8:
 			_measuring = false
@@ -466,12 +468,12 @@ func _run_weapons() -> void:
 			await _check_nuke_batches()
 
 
-## Puts twelve loose cells on the street in front of the tower, inside the
+## Puts sixteen loose cells on the street in front of the tower, inside the
 ## Singularity's pull radius, so the inward-pull check has bodies to move.
 func _seed_pull_bodies(spot: Vector3) -> void:
 	var groups: Array[Dictionary] = []
 	var base := spot + Vector3(0, 0, -8)
-	for k in 12:
+	for k in 16:
 		var x := base.x + float(k % 4) * 0.6 - 0.9
 		var z := base.z + float(k / 4) * 0.6 - 0.6
 		var cell := Vector3i(int(floor(x / 0.5)), 1, int(floor(z / 0.5)))

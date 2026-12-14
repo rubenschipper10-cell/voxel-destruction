@@ -3,9 +3,9 @@ extends Node3D
 ## Real rubble. Every piece is one rigid body with a convex collider built from
 ## its own cells, a mass from its material, its own friction and bounce, and a
 ## break pattern from its weak points. Heavy pieces knock cells loose where they
-## land. A heap that settles merges into one still mesh and a static collider, so
-## the rubble stays visible and costs nothing. All work runs under a hard budget
-## of about 4 ms per frame, so a nuclear blast cannot lock the game.
+## land. A heap that settles merges into one still mesh and coarse colliders, so
+## the rubble stays visible and costs almost no physics. All work runs under a
+## hard budget of about 4 ms per frame, so a nuclear blast cannot lock the game.
 
 const CELL := 0.5
 const MAX_BODIES := 260
@@ -35,6 +35,10 @@ const SETTLE_SPIN := 1.4
 const SETTLE_TIME := 0.24
 const MERGE_MAX_CELLS := 16
 const HEAP_CELL_CAP := 5000
+## One coarse box per merged piece makes a resting heap solid, so later rubble
+## lands on the pile instead of sinking through the picture. The cap keeps the
+## static heap body small; after it, pieces stay visual only.
+const HEAP_SHAPES_MAX := 420
 const MAX_GLOWS := 10
 
 ## Mass in kg per m3, per material.
@@ -77,7 +81,7 @@ var _smooth_mm: MultiMesh
 var _rough_used := 0
 var _smooth_used := 0
 var _heap_cells := 0
-var _heap_nodes: Array[CollisionShape3D] = []
+var _heap_shapes: Array[CollisionShape3D] = []
 var _heap_merged := 0
 
 var _spawned_total := 0
@@ -829,6 +833,7 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
 	if cells.is_empty() or _heap_cells + cells.size() > HEAP_CELL_CAP:
 		return false
 	var mat := int(body.get_meta("material", VoxelMaterials.CONCRETE))
+	var size: Vector3 = body.get_meta("size", Vector3.ONE * CELL)
 	var smooth := mat == VoxelMaterials.GLASS or mat == VoxelMaterials.METAL
 	var mm: MultiMesh = _smooth_mm if smooth else _rough_mm
 	var mmi: MultiMeshInstance3D = _smooth_mmi if smooth else _rough_mmi
@@ -839,8 +844,8 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
 	# doubling, so a normal fight writes into a small buffer.
 	if base + cells.size() > mm.instance_count:
 		mm.instance_count = mini(HEAP_CELL_CAP, maxi(mm.instance_count * 2, base + cells.size()))
-	# The heap is visual only: a small resting piece needs no collider, and a
-	# static body with a thousand shapes is exactly what a frame cannot pay for.
+	# One coarse box per piece makes the heap solid without the cost of a
+	# per-cell collider.
 	var xf := body.global_transform
 	var center: Vector3 = body.get_meta("group_center", body.global_position)
 	var to_local := mmi.global_transform.affine_inverse()
@@ -857,6 +862,17 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
 		_rough_used = idx
 	_heap_cells += cells.size()
 	_heap_merged += 1
+	# The heap used to be visual only, so fresh rubble fell through the pile.
+	# One box per piece is cheap and makes the heap a real surface to land on.
+	if _heap_shapes.size() < HEAP_SHAPES_MAX:
+		var box := BoxShape3D.new()
+		box.size = size
+		var shape := CollisionShape3D.new()
+		shape.name = "HeapShape"
+		shape.shape = box
+		shape.transform = _heap_static.global_transform.affine_inverse() * xf
+		_heap_static.add_child(shape)
+		_heap_shapes.append(shape)
 	_release(body)
 	# _release puts the body back in the free list; it must leave the active
 	# list too, or a spawn can act on the same body twice in one frame.
@@ -932,12 +948,12 @@ func _heap_instance(mm: MultiMesh, mat: Material, node_name: String) -> MultiMes
 
 
 func _clear_heap() -> void:
-	for node in _heap_nodes:
-		if is_instance_valid(node):
-			if node.get_parent() != null:
-				node.get_parent().remove_child(node)
-			node.queue_free()
-	_heap_nodes.clear()
+	for shape in _heap_shapes:
+		if is_instance_valid(shape):
+			if shape.get_parent() != null:
+				shape.get_parent().remove_child(shape)
+			shape.queue_free()
+	_heap_shapes.clear()
 	_rough_used = 0
 	_smooth_used = 0
 	_heap_cells = 0
@@ -1230,6 +1246,10 @@ func merged_count() -> int:
 
 func heap_pieces() -> int:
 	return _heap_cells
+
+
+func heap_shapes() -> int:
+	return _heap_shapes.size()
 
 
 func worst_impact_ms() -> float:

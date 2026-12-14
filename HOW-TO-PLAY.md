@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.12.1. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
+Version 0.13.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
 
 ## Step 1 - Download the one file
 
@@ -81,6 +81,13 @@ slow, pick MEDIUM or LOW.
 Walls and floors need support. When a hit removes the support, the part above
 fails at once and falls as slabs that keep the shape they broke off with.
 
+A hit leaves a cracked rim around the hole. The cracks look darker. A second
+hit on the same spot breaks deeper, and badly cracked concrete or wood can
+give way under its own weight. Cracks clear when you reset the map.
+
+When rubble comes to rest, it becomes a solid heap. New pieces land on the
+heap instead of falling through it.
+
 Rubble breaks again when it lands hard. A piece that stops lies flat and stays
 put, so heaps stack. Concrete falls fast and thuds. Wood tumbles and slides.
 Glass breaks into many small shards. Wood burns and spreads fire. Gas barrels
@@ -153,7 +160,8 @@ heap, so a big battle does not slow the game down.
 ## If something does not work
 
 - **The window opens and closes at once.** Check that the file is a complete
-  download of 104,789,592 bytes. Download it again if it is smaller.
+  download of about 105 MB (at least 100 MB). Download it again if it is
+  smaller.
 - **The game starts but the screen is black.** Your graphics card needs
   Vulkan. Update your graphics driver.
 - **The game is slow.** Press Esc and pick a lower preset in GRAPHICS. If the

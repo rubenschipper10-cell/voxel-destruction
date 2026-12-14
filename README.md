@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.12.1
+# Voxel Destruction — v0.13.0
 
 A first-person voxel city block that you can take apart. The city, the props
 and most sounds are made from code. The blast sound uses two public-domain
@@ -11,7 +11,7 @@ Engine: **Godot 4.8-stable** (pinned). Language: GDScript. Renderer: Forward+
 
 One file:
 [VoxelDestruction.exe](https://github.com/rubenschipper10-cell/voxel-destruction/releases/latest/download/VoxelDestruction.exe)
-(105 MB). Double-click it. The game data is inside the exe, so nothing needs
+(about 105 MB). Double-click it. The game data is inside the exe, so nothing needs
 to be unpacked.
 
 Windows may show "Windows protected your PC". Click **More info**, then
@@ -19,7 +19,7 @@ Windows may show "Windows protected your PC". Click **More info**, then
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
 
-## The nine weapons in v0.12.1
+## The nine weapons in v0.13.0
 
 Every weapon now has its own damage shape, reach, speed and power. These are
 the numbers in the code (`scripts/weapon/weapon_system.gd`) and the result of
@@ -35,7 +35,7 @@ one smoke run on the same test wall. One cell is 0.4 m.
 | 6 | Cluster | Opens in the air about 8 m up, then 12 bomblets spread over the street, each with a 1.3 m blast. | Burst 1.25 s after launch; bomblets spread 5.5 to 10.5 m/s | 3 shells, 5 s reload | 271 cells over a wide pattern, not one hole. |
 | 7 | Grenade | Bounces, then a 2.1 m blast with ten fast shrapnel lines that cut 4.2 m through thin walls and glass. | Thrown at 22 m/s | 1.8 s fuse, or early on a hard hit; 6 grenades, 9 s reload | 75 cells plus cuts well past the fireball. |
 
-### The two new weapons (v0.12.1)
+### The two new weapons
 
 These two are not another blast with a different size. Each makes a kind of
 destruction the old seven could not do.
@@ -47,7 +47,7 @@ destruction the old seven could not do.
 
 One smoke run on the same headless VM: the Singularity removed 637 cells,
 made 146 debris pieces and pulled 74 loose bodies inward, with 9 of them
-measured closer to the well (the smoke seeds 12 loose cells so the pull check
+measured closer to the well (the smoke seeds 16 loose cells so the pull check
 has bodies). Its worst frame was 15.22 ms and its p95 was 7.58 ms. The pull adds load to the support map: a heavy steel frame with 240
 metal cells loses 120; 44 of its remaining metal cells carry the pull strain,
 and the frame falls. The torpedo cut 62 cells through a
@@ -84,7 +84,7 @@ A full stack means several blasts adding up to the trauma cap. The shake fades
 in about 0.2 s (decay 7 per second). The old default at 25 could move the
 camera about 30 cm; the new one is 7 cm for a nuke.
 
-## What is in the game (v0.12.1)
+## What is in the game (v0.13.0)
 
 The world, the lighting, the materials, the grade and the good sounds are the
 same as v0.9.0, and the blast look is untouched. This release reworks how
@@ -113,6 +113,10 @@ stands.
 - **Real rubble physics.** Every piece is one rigid body with a convex shape
   made from its own cells, a mass from its material and volume, and its own
   friction and bounce. Pieces hit each other, tip, roll and stack.
+- **Cracks stay after a hit.** A blast or a cut leaves a cracked rim. The rim
+  looks darker, a second blast or hammer hit on the same spot bites deeper,
+  and badly cracked concrete or wood carries less span. RESET MAP clears every
+  crack.
 - **Weak points.** A hard landing breaks a piece by its material: concrete
   into a few flat slabs, wood into long splinters along the grain, glass into
   many small shards that scatter.
@@ -121,8 +125,9 @@ stands.
 - **Support is a span, not a column.** A floor with its middle gone hangs on
   its edges, bends under the weight above it and breaks from the middle out.
   A diagonal only or a thin single bridge lets go.
-- **Rubble rests.** Small pieces that stop merge into one still heap mesh, so
-  the heap stays visible and costs no physics.
+- **Rubble rests.** Small pieces that stop merge into one still heap mesh and
+  a coarse collider, so the heap stays visible, holds new rubble and costs
+  little physics.
 - **Reworked blasts.** The fire is dozens of small shaded pieces that churn
   and erode at the rims, and every piece cools white to yellow to deep orange
   to dark red inside 0.4 to 0.8 s. A hard orange-white light spikes on the
@@ -190,7 +195,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.12.1
+python tools/publish.py 0.13.0
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the
@@ -200,6 +205,7 @@ Headless checks:
 
 ```bash
 godot --headless --path . --script res://tools/smoke_test.gd
+godot --headless --path . --script res://tools/destruction_test.gd
 godot --headless --path . --script res://tools/collapse_test.gd
 godot --headless --path . --script res://tools/stress_test.gd
 ```
@@ -279,7 +285,8 @@ collapse (about 3,000 cells in one fall) can hit a 63 to 114 ms frame in a bad
 run; p95, mean and the typical worst frame match v0.7.1.
 
 The nuke is a new weapon, so there is no old number. Its 17 damage stages stay
-under 7 ms each. The first frame of the blast (fireball, shockwave, light and
+at about 8 to 10 ms each with the crack rim, still inside the frame. The
+rim colour work is spread over frames; the damage pass only marks the cracks. The first frame of the blast (fireball, shockwave, light and
 the first rubble) took 35 to 87 ms in these runs; the smoke and the ground
 layers build a few frames later. On this VM much of the tail is physics: 200
 convex bodies make several physics steps when a frame runs long. Watch the
