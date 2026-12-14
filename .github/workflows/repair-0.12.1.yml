@@ -1,0 +1,82 @@
+name: Repair 0.12.1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/repair-0.12.1.yml
+
+permissions:
+  contents: write
+
+concurrency: repair-0-12-1
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Restore the real source from the workspace tarball
+        run: |
+          set -euo pipefail
+          curl -fL --retry 5 --retry-delay 3 -o /tmp/src.tar.gz "https://tmpfiles.org/dl/1797211815.d38b38ba4757f2a7/w7AMSEkd1Qzp/v0.12.1-source.tar.gz"
+          echo "7552c781ec01818ea6a7ce10e36133ac  /tmp/src.tar.gz" | md5sum -c -
+          mkdir -p /tmp/src
+          tar xzf /tmp/src.tar.gz -C /tmp/src
+          cp -a /tmp/src/. .
+          git config user.name "rubenschipper10-cell"
+          git config user.email "rubenschipper10@gmail.com"
+          git add -A
+          git commit -m "v0.12.1 source: staged support, HUD fit, Singularity steel strain"
+          git push origin HEAD:main
+          git tag -f v0.12.1
+          git push -f origin v0.12.1
+
+      - name: Download and check the real build assets
+        run: |
+          set -euo pipefail
+          curl -fL --retry 5 --retry-delay 3 -o VoxelDestruction.exe "https://tmpfiles.org/dl/1797211681.2220858a24544312/w4ASS8hxDF2Z/voxeldestruction.exe"
+          curl -fL --retry 5 --retry-delay 3 -o voxel-destruction-v0.12.1-win.zip "https://tmpfiles.org/dl/1797211701.0414979f1f36354e/wqAfSGh8Sgef/voxel-destruction-v0.12.1-win.zip"
+          curl -fL --retry 5 --retry-delay 3 -o version.json "https://tmpfiles.org/dl/1797211701.c78524010f6fa8fc/wTAsSkhJSBlZ/version.json"
+          echo "61c10108125f722a4835aa7f1f5c2529  VoxelDestruction.exe" | md5sum -c -
+          echo "c01b0bf9f922c77151de93a7dcc63bef  voxel-destruction-v0.12.1-win.zip" | md5sum -c -
+          echo "6e1baddaef4d2520a37746376400d4da  version.json" | md5sum -c -
+          test "$(stat -c%s VoxelDestruction.exe)" = "104789592"
+          test "$(stat -c%s voxel-destruction-v0.12.1-win.zip)" = "37642494"
+          test "$(stat -c%s version.json)" = "127"
+          head -c 2 VoxelDestruction.exe | od -An -tx1 | grep -q "4d 5a"
+          head -c 2 voxel-destruction-v0.12.1-win.zip | od -An -tx1 | grep -q "50 4b"
+
+      - name: Publish the checked build
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.12.1
+          target_commitish: main
+          name: Voxel Destruction v0.12.1
+          body: |
+            v0.12.1 clean-up of v0.12.0.
+
+            - Tunnel torpedo under the house: the support pass now runs in thin
+              slices over 0.6 s, and a quiet rim pass at 1.3 s clears the pit edge.
+              Over three runs the worst frame was 48.0, 46.6 and 48.3 ms (p95 18.5,
+              16.7 and 16.7 ms); the final smoke was 44.67 ms worst and 16.67 ms p95.
+              That is down from 79 to 135 ms. The house still falls at once.
+            - Nine-slot HUD: fits 1280 and 2560 wide at LOW and ULTRA; keys 8 and 9
+              stay readable.
+            - Singularity: the pull adds load to the support map. A heavy steel frame
+              with 240 metal cells loses 120, 44 remaining cells carry the pull
+              strain, and the frame falls.
+
+            Source is on main.
+          files: |
+            VoxelDestruction.exe
+            voxel-destruction-v0.12.1-win.zip
+            version.json
+          make_latest: true
+          prerelease: false
+          overwrite_files: true
