@@ -90,7 +90,7 @@ index 430073a..dd9986a 100644
 @@ -857,6 +862,17 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
  		_rough_used = idx
  	_heap_cells += cells.size()
- 	heap_merged += 1
+ 	_heap_merged += 1
 +	# The heap used to be visual only, so fresh rubble fell through the pile.
 +	# One box per piece is cheap and makes the heap a real surface to land on.
 +	if _heap_shapes.size() < HEAP_SHAPES_MAX:
