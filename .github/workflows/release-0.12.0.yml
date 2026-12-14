@@ -18,12 +18,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/assets
-          curl -L --fail -o /tmp/assets/VoxelDestruction.exe "https://tmpfiles.org/dl/1797205274.e54ee1c6f35cd295/wOAASkrCPNhT/voxeldestruction.exe"
-          curl -L --fail -o /tmp/assets/voxel-destruction-v0.12.0-win.zip "https://tmpfiles.org/dl/1797205274.072857dc5790420f/wmA2S7rXPYIi/voxel-destruction-v0.12.0-win.zip"
-          curl -L --fail -o /tmp/assets/version.json "https://tmpfiles.org/dl/1797205240.a790251023838f82/wOAnSYr8PjKQ/version.json"
-          curl -L --fail -o /tmp/assets/source.tar.gz "https://tmpfiles.org/dl/1797205248.49db44e9a4dc97bf/wCAvSqrNPNcX/source12.tar.gz"
+          curl -L --fail -o /tmp/assets/VoxelDestruction.exe "https://tmpfiles.org/dl/1797206778.8c43d90990f15d02/w2A8SqGEwxRE/voxeldestruction.exe"
+          curl -L --fail -o /tmp/assets/voxel-destruction-v0.12.0-win.zip "https://tmpfiles.org/dl/1797206778.795e0696087b3df4/w6AUStGdwVB3/voxel-destruction-v0.12.0-win.zip"
+          curl -L --fail -o /tmp/assets/version.json "https://tmpfiles.org/dl/1797206779.0b0fd7f657df4056/w4AbSBGUwVkI/version.json"
+          curl -L --fail -o /tmp/assets/source.tar.gz "https://tmpfiles.org/dl/1797206780.fb7c8588ff2602c0/wHAjSmGmwN4M/source12b.tar.gz"
           cd /tmp/assets
-          printf '%s  %s\n' 'fe0cf0a3c818185d6a39842ca26eecd7' 'VoxelDestruction.exe' 'fb4018388ec21c5e3e1d778a2a63b3d9' 'voxel-destruction-v0.12.0-win.zip' '1cebb7f2b543d6cb7852d01d5ad8567a' 'version.json' > checksums.md5
+          printf '%s  %s\n' '800c57f91d4fd4e11fb02de76992958d' 'VoxelDestruction.exe' 'd56f60bb7c95c7cce73923953ed7553c' 'voxel-destruction-v0.12.0-win.zip' '7108e4813318578ab40c94dcc8b7088c' 'version.json' > checksums.md5
           md5sum -c checksums.md5
           tar xzf /tmp/assets/source.tar.gz -C "$GITHUB_WORKSPACE"
       - name: Update source on main
@@ -32,15 +32,17 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "v0.12.0 source: Singularity and Tunnel Torpedo"
+            git commit -m "v0.12.0 source: inward pull and collapse pass"
             git push origin HEAD:main
           fi
-      - name: Create release
+      - name: Replace release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create v0.12.0 \
-            --title "Voxel Destruction v0.12.0" \
-            --latest \
-            --notes "Two new weapons. Key 8, Singularity: a slow orb that pulls loose debris, props and light pieces inward for 1.5 s, peels walls in and ends with an inward crump, a tight pile and a short pressure pulse. Key 9, Tunnel Torpedo: a fast round that bores 7 m under the ground, leaves an open tunnel and cracks above, then blows a chamber and a wide pit; a building over the pit falls in. The existing seven weapons, the blast look, the physics, the debris sound cap and the SHAKE slider are unchanged." \
-            /tmp/assets/VoxelDestruction.exe /tmp/assets/voxel-destruction-v0.12.0-win.zip /tmp/assets/version.json
+          cat > /tmp/notes.md <<'EOF'
+          Two new weapons. Key 8, Singularity: a slow orb that pulls loose debris, props and light pieces inward for 1.5 s, peels walls in and ends with a quiet inward crump, a tight pile and a short pressure pulse. Key 9, Tunnel Torpedo: a fast round that bores 7 m under the ground, leaves an open tunnel and cracks above, then blows a chamber and a wide pit; a building over the pit falls in. The existing seven weapons, the blast look, the physics, the debris sound cap and the SHAKE slider are unchanged.
+
+          This build replaces the first v0.12.0 upload: the Singularity now pulls its rubble in instead of throwing it out, a shot into open sky fizzles without a pit, and the under-house fall uses the normal support, sound and dust path.
+          EOF
+          gh release upload v0.12.0 /tmp/assets/VoxelDestruction.exe /tmp/assets/voxel-destruction-v0.12.0-win.zip /tmp/assets/version.json --clobber
+          gh release edit v0.12.0 --title "Voxel Destruction v0.12.0" --notes-file /tmp/notes.md
