@@ -1,0 +1,127 @@
+diff --git a/tools/publish.py b/tools/publish.py
+index f714e18..173c2e2 100644
+--- a/tools/publish.py
++++ b/tools/publish.py
+@@ -13,10 +13,11 @@ attached. The token comes from GH_TOKEN or GITHUB_TOKEN. If neither is set the
+ script asks for one. Nothing is published without a token.
+ 
+ The release is made as a draft first. Each uploaded asset is checked against
+-the local file by size and sha256 digest. Only after all three pass does the
+-release become public. Then the public URLs are downloaded again and checked,
+-including /releases/latest/download/version.json. A failed check leaves the
+-release a draft, so the old latest build stays in place.
++the local file by size and sha256 digest. It then becomes a public prerelease,
++so the asset URLs can be downloaded and checked by size, md5 and sha256 while
++the old build is still the latest download. Only after those checks pass does
++the release become latest. A failed check marks the release prerelease, so the
++old latest build stays in place.
+ 
+ This script never runs by itself and never pushes to the repository.
+ """
+@@ -195,29 +196,40 @@ def fetch(url, attempts=8, delay=3.0):
+             fail("could not download %s: %s" % (url, error))
+ 
+ 
+-def check_public(version, tag, zip_path):
++def check_public_assets(version, tag, zip_path):
+     expected = [
+         (EXE_NAME, EXE, b"MZ"),
+         (zip_path.name, zip_path, b"PK"),
+         ("version.json", VERSION_JSON, None),
+     ]
+     print("")
+-    print("public check:")
++    print("public asset check:")
++    data_by_name = {}
+     for name, path, magic in expected:
+         data = fetch(asset_url(tag, name))
++        data_by_name[name] = data
+         size = len(data)
+         got_md5 = hashlib.md5(data).hexdigest()
+-        ok = size == path.stat().st_size and got_md5 == md5_file(path)
++        got_sha = hashlib.sha256(data).hexdigest()
++        ok = (
++            size == path.stat().st_size
++            and got_md5 == md5_file(path)
++            and got_sha == sha256_file(path)
++        )
+         if magic is not None and not data.startswith(magic):
+             ok = False
+-        print("  %-34s %12d bytes  md5 %s  %s" % (name, size, got_md5, "OK" if ok else "FAIL"))
++        print("  %-34s %12d bytes  md5 %s  sha256 %s  %s" % (
++            name, size, got_md5, got_sha[:16], "OK" if ok else "FAIL"))
+         if not ok:
+             fail("the public asset %s does not match the local file" % name)
+-    info = json.loads(fetch(asset_url(tag, "version.json")).decode("utf-8"))
++    info = json.loads(data_by_name["version.json"].decode("utf-8"))
+     if str(info.get("version", "")) != version:
+         fail("version.json says %s, expected %s" % (info.get("version"), version))
+     if int(info.get("size", 0)) != EXE.stat().st_size:
+         fail("version.json size %s does not match the exe" % info.get("size"))
++
++
++def check_latest(version):
+     # The /latest redirect can lag a few seconds behind the publish step.
+     latest = {}
+     for attempt in range(10):
+@@ -271,31 +283,47 @@ def publish(version, tag, notes, zip_path):
+     for (name, path), asset in zip(files, assets):
+         want_size = path.stat().st_size
+         got_size = int(asset.get("size", -1))
+-        digest = str(asset.get("digest", ""))
++        digest = str(asset.get("digest") or "")
+         if got_size != want_size:
+             fail("asset %s is %d bytes, expected %d; the release stays a draft" % (name, got_size, want_size))
+-        if digest.startswith("sha256:"):
++        if not digest:
++            asset = api(
++                "https://api.github.com/repos/%s/releases/assets/%d" % (REPO, int(asset["id"])),
++                token,
++                method="GET",
++            )
++            digest = str(asset.get("digest") or "")
++        if digest:
+             want_digest = "sha256:" + sha256_file(path)
+             if digest != want_digest:
+                 fail("asset %s digest does not match; the release stays a draft" % name)
+-        print("stored %s: %d bytes, digest %s" % (name, got_size, digest or "not reported"))
++            print("stored %s: %d bytes, digest %s" % (name, got_size, digest))
++        else:
++            # The public sha256 check below is the gate; the metadata digest is
++            # an extra check when GitHub reports it.
++            print("stored %s: %d bytes, no digest reported" % (name, got_size))
+ 
+     try:
++        # Make it public as a prerelease first, so the heavy public download
++        # check runs while the old build is still the latest download.
++        api(
++            "https://api.github.com/repos/%s/releases/%d" % (REPO, release_id),
++            token,
++            {"draft": False, "prerelease": True, "make_latest": "false"},
++            method="PATCH",
++        )
++        check_public_assets(version, tag, zip_path)
++        # The public bytes match the local files. Only now can it be latest.
+         published = api(
+             "https://api.github.com/repos/%s/releases/%d" % (REPO, release_id),
+             token,
+-            {"draft": False, "prerelease": False, "make_latest": "true"},
++            {"prerelease": False, "make_latest": "true"},
+             method="PATCH",
+         )
+-    except urllib.error.HTTPError as error:
+-        fail("the release is a verified draft but could not be published (%d): %s" % (
+-            error.code, error.read().decode("utf-8", "replace")))
+-
+-    try:
+-        check_public(version, tag, zip_path)
+-    except SystemExit:
+-        # The public bytes are wrong. Take the release out of latest at once,
+-        # so the old build stays the one players get.
++        check_latest(version)
++    except BaseException:
++        # Any failure after the release became public must take it out of
++        # latest at once, so the old build stays the one players get.
+         try:
+             api(
+                 "https://api.github.com/repos/%s/releases/%d" % (REPO, release_id),
