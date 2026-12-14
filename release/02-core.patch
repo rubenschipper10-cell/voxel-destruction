@@ -1,0 +1,182 @@
+diff --git a/export_presets.cfg b/export_presets.cfg
+index 2b81159..09f9033 100644
+--- a/export_presets.cfg
++++ b/export_presets.cfg
+@@ -30,8 +30,8 @@ texture_format/etc2_astc=false
+ application/icon=""
+ application/console_wrapper_icon=""
+ application/icon_interpolation=4
+-application/file_version="0.12.1"
+-application/product_version="0.12.1"
++application/file_version="0.13.0"
++application/product_version="0.13.0"
+ application/company_name=""
+ application/product_name="Voxel Destruction"
+ application/file_description="Voxel Destruction"
+diff --git a/project.godot b/project.godot
+index 4a3a060..3ba39bb 100644
+--- a/project.godot
++++ b/project.godot
+@@ -7,7 +7,7 @@ config_version=5
+ 
+ config/name="Voxel Destruction"
+ config/description="First-person voxel city block with an explosive launcher."
+-config/version="0.12.1"
++config/version="0.13.0"
+ run/main_scene="res://scenes/main.tscn"
+ config/features=PackedStringArray("4.8", "Forward Plus")
+ boot_splash/bg_color=Color(0.05, 0.06, 0.08, 1)
+@@ -126,3 +126,4 @@ lights_and_shadows/directional_shadow/size=4096
+ lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3
+ environment/defaults/default_clear_color=Color(0.05, 0.06, 0.08, 1)
+ occlusion_culling/use_occlusion_culling=true
++
+diff --git a/scripts/debris/debris_manager.gd b/scripts/debris/debris_manager.gd
+index 430073a..dd9986a 100644
+--- a/scripts/debris/debris_manager.gd
++++ b/scripts/debris/debris_manager.gd
+@@ -3,9 +3,9 @@ extends Node3D
+ ## Real rubble. Every piece is one rigid body with a convex collider built from
+ ## its own cells, a mass from its material, its own friction and bounce, and a
+ ## break pattern from its weak points. Heavy pieces knock cells loose where they
+-## land. A heap that settles merges into one still mesh and a static collider, so
+-## the rubble stays visible and costs nothing. All work runs under a hard budget
+-## of about 4 ms per frame, so a nuclear blast cannot lock the game.
++## land. A heap that settles merges into one still mesh and coarse colliders, so
++## the rubble stays visible and costs almost no physics. All work runs under a
++## hard budget of about 4 ms per frame, so a nuclear blast cannot lock the game.
+ 
+ const CELL := 0.5
+ const MAX_BODIES := 260
+@@ -35,6 +35,10 @@ const SETTLE_SPIN := 1.4
+ const SETTLE_TIME := 0.24
+ const MERGE_MAX_CELLS := 16
+ const HEAP_CELL_CAP := 5000
++## One coarse box per merged piece makes a resting heap solid, so later rubble
++## lands on the pile instead of sinking through the picture. The cap keeps the
++## static heap body small; after it, pieces stay visual only.
++const HEAP_SHAPES_MAX := 420
+ const MAX_GLOWS := 10
+ 
+ ## Mass in kg per m3, per material.
+@@ -77,7 +81,7 @@ var _smooth_mm: MultiMesh
+ var _rough_used := 0
+ var _smooth_used := 0
+ var _heap_cells := 0
+-var _heap_nodes: Array[CollisionShape3D] = []
++var _heap_shapes: Array[CollisionShape3D] = []
+ var _heap_merged := 0
+ 
+ var _spawned_total := 0
+@@ -829,6 +833,7 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
+ 	if cells.is_empty() or _heap_cells + cells.size() > HEAP_CELL_CAP:
+ 		return false
+ 	var mat := int(body.get_meta("material", VoxelMaterials.CONCRETE))
++	var size: Vector3 = body.get_meta("size", Vector3.ONE * CELL)
+ 	var smooth := mat == VoxelMaterials.GLASS or mat == VoxelMaterials.METAL
+ 	var mm: MultiMesh = _smooth_mm if smooth else _rough_mm
+ 	var mmi: MultiMeshInstance3D = _smooth_mmi if smooth else _rough_mmi
+@@ -839,8 +844,8 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
+ 	# doubling, so a normal fight writes into a small buffer.
+ 	if base + cells.size() > mm.instance_count:
+ 		mm.instance_count = mini(HEAP_CELL_CAP, maxi(mm.instance_count * 2, base + cells.size()))
+-	# The heap is visual only: a small resting piece needs no collider, and a
+-	# static body with a thousand shapes is exactly what a frame cannot pay for.
++	# One coarse box per piece makes the heap solid without the cost of a
++	# per-cell collider.
+ 	var xf := body.global_transform
+ 	var center: Vector3 = body.get_meta("group_center", body.global_position)
+ 	var to_local := mmi.global_transform.affine_inverse()
+@@ -857,6 +862,17 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
+ 		_rough_used = idx
+ 	_heap_cells += cells.size()
+ 	heap_merged += 1
++	# The heap used to be visual only, so fresh rubble fell through the pile.
++	# One box per piece is cheap and makes the heap a real surface to land on.
++	if _heap_shapes.size() < HEAP_SHAPES_MAX:
++		var box := BoxShape3D.new()
++		box.size = size
++		var shape := CollisionShape3D.new()
++		shape.name = "HeapShape"
++		shape.shape = box
++		shape.transform = _heap_static.global_transform.affine_inverse() * xf
++		_heap_static.add_child(shape)
++		_heap_shapes.append(shape)
+ 	_release(body)
+ 	# _release puts the body back in the free list; it must leave the active
+ 	# list too, or a spawn can act on the same body twice in one frame.
+@@ -932,12 +948,12 @@ func _heap_instance(mm: MultiMesh, mat: Material, node_name: String) -> MultiMes
+ 
+ 
+ func _clear_heap() -> void:
+-	for node in _heap_nodes:
+-		if is_instance_valid(node):
+-			if node.get_parent() != null:
+-				node.get_parent().remove_child(node)
+-			node.queue_free()
+-	_heap_nodes.clear()
++	for shape in _heap_shapes:
++		if is_instance_valid(shape):
++			if shape.get_parent() != null:
++				shape.get_parent().remove_child(shape)
++			shape.queue_free()
++	_heap_shapes.clear()
+ 	_rough_used = 0
+ 	_smooth_used = 0
+ 	_heap_cells = 0
+@@ -1232,6 +1248,10 @@ func heap_pieces() -> int:
+ 	return _heap_cells
+ 
+ 
++func heap_shapes() -> int:
++	return _heap_shapes.size()
++
++
+ func worst_impact_ms() -> float:
+ 	return float(_worst_impact_usec) / 1000.0
+ 
+diff --git a/tools/smoke_test.gd b/tools/smoke_test.gd
+index 754f36a..f8a87a6 100644
+--- a/tools/smoke_test.gd
++++ b/tools/smoke_test.gd
+@@ -302,8 +302,8 @@ func _check_static() -> void:
+ 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
+ 		push_error("smoke: a good version.json did not parse")
+ 		_failed = true
+-	if running != "0.12.1" or Updater.compare_versions("0.12.1", running) != 0:
+-		push_error("smoke: running version is not 0.12.1 (%s)" % running)
++	if running != "0.13.0" or Updater.compare_versions("0.13.0", running) != 0:
++		push_error("smoke: running version is not 0.13.0 (%s)" % running)
+ 		_failed = true
+ 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
+ 		push_error("smoke: updater is not wired")
+@@ -419,10 +419,12 @@ func _run_weapons() -> void:
+ 			_frames.clear()
+ 			_measuring = true
+ 			_debris.call("reset_stats")
++		await _fire_weapon(i)
+ 		if i == 7:
++			# Seed after the orb has stuck, so the fresh bodies meet the active
++			# pull instead of settling on the street first.
++			await _wait(0.30)
+ 			_seed_pull_bodies(SPOTS[i])
+-			await _wait(0.20)
+-		await _fire_weapon(i)
+ 		await _wait(WAITS[i])
+ 		if i == 3 or i == 7 or i == 8:
+ 			_measuring = false
+@@ -466,12 +468,12 @@ func _run_weapons() -> void:
+ 			await _check_nuke_batches()
+ 
+ 
+-## Puts twelve loose cells on the street in front of the tower, inside the
++## Puts sixteen loose cells on the street in front of the tower, inside the
+ ## Singularity's pull radius, so the inward-pull check has bodies to move.
+ func _seed_pull_bodies(spot: Vector3) -> void:
+ 	var groups: Array[Dictionary] = []
+ 	var base := spot + Vector3(0, 0, -8)
+-	for k in 12:
++	for k in 16:
+ 		var x := base.x + float(k % 4) * 0.6 - 0.9
+ 		var z := base.z + float(k / 4) * 0.6 - 0.6
+ 		var cell := Vector3i(int(floor(x / 0.5)), 1, int(floor(z / 0.5)))
