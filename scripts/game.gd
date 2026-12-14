@@ -4,7 +4,7 @@ extends Node3D
 
 @onready var world: VoxelWorld = $VoxelWorld
 @onready var hud: HUD = $HUD
-@onready var player: CharacterBody3D = $Player
+@onready var player: Player = $Player
 @onready var updater: Updater = $Updater
 @onready var props: PropManager = $Props
 @onready var debris: Node = $Debris
@@ -30,6 +30,7 @@ func _ready() -> void:
 	hud.set_destroyed(0)
 	hud.set_paused(false)
 	hud.reset_pressed.connect(reset_map)
+	player.flying_changed.connect(hud.set_flying)
 	_updater_wiring()
 	_update_goal()
 
@@ -105,7 +106,7 @@ func reset_map() -> void:
 	if fire != null:
 		fire.call("reset")
 	FXUtil.clear_transient(get_tree())
-	player.call("reset_to", _start_origin, _start_yaw)
+	player.reset_to(_start_origin, _start_yaw)
 	hud.set_destroyed(0)
 	hud.set_goal(0.0, 0, props.fuel_total() if props != null else 0)
 	_goal_t = 0.0

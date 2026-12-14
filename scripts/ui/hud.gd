@@ -45,6 +45,7 @@ var _check_button: Button
 var _goal_pct: Label
 var _goal_fuel: Label
 var _note: Label
+var _fly_label: Label
 var _note_left := 0.0
 
 
@@ -63,6 +64,11 @@ func set_destroyed(value: int) -> void:
 func set_paused(value: bool) -> void:
 	if _pause_root != null:
 		_pause_root.visible = value
+
+
+func set_flying(value: bool) -> void:
+	if _fly_label != null:
+		_fly_label.visible = value
 
 
 ## Builds the weapon chips: key, short name and ammo. Safe to call twice.
@@ -161,7 +167,7 @@ func _build() -> void:
 	_destroyed_label.position = Vector2(22.0, 44.0)
 	root.add_child(_destroyed_label)
 
-	var hint := _make_label("WASD move   Shift sprint   Space jump   1-9 weapon   Left click fire   G detonate   F reload   R reset map   Esc pause", 15)
+	var hint := _make_label("WASD move   Shift sprint   Space jump   V fly   1-9 weapon   Left click fire   G detonate   F reload   R reset map   Esc pause", 15)
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-480.0, -46.0)
 	hint.size = Vector2(960.0, 24.0)
@@ -175,6 +181,16 @@ func _build() -> void:
 	version.size = Vector2(160.0, 22.0)
 	version.modulate = Color(1.0, 1.0, 1.0, 0.55)
 	root.add_child(version)
+
+	_fly_label = _make_label("FLY MODE   Space up   Ctrl down   V land", 18)
+	_fly_label.name = "FlyMode"
+	_fly_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_fly_label.position = Vector2(-360.0, 84.0)
+	_fly_label.size = Vector2(720.0, 28.0)
+	_fly_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_fly_label.add_theme_color_override("font_color", Color(0.55, 0.85, 1.0, 0.95))
+	_fly_label.visible = false
+	root.add_child(_fly_label)
 
 	_note = _make_label("", 18)
 	_note.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -359,7 +375,7 @@ func _build_graphics_panel(parent: Control) -> void:
 	panel.add_child(hint)
 
 
-## Small goal in the corner: how much of the block is gone, and the fuel tanks.
+## Small goal in the corner: how much of the city is gone, and the fuel tanks.
 func _build_goal(root: Control) -> void:
 	var panel := Control.new()
 	panel.name = "Goal"
@@ -375,7 +391,7 @@ func _build_goal(root: Control) -> void:
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(bg)
 
-	var title := _make_label("BLOCK DESTROYED", 12)
+	var title := _make_label("CITY DESTROYED", 12)
 	title.position = Vector2(14.0, 8.0)
 	title.add_theme_color_override("font_color", TEXT_DIM)
 	panel.add_child(title)

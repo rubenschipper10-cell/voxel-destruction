@@ -1,8 +1,9 @@
-# Voxel Destruction — v0.13.0
+# Voxel Destruction — v0.14.0
 
-A first-person voxel city block that you can take apart. The city, the props
-and most sounds are made from code. The blast sound uses two public-domain
-recordings from Wikimedia Commons.
+A first-person voxel city that you can take apart. The city is four blocks on
+128 m by 128 m, with a grid of streets. The city, the props and most sounds are
+made from code. The blast sound uses two public-domain recordings from
+Wikimedia Commons.
 
 Engine: **Godot 4.8-stable** (pinned). Language: GDScript. Renderer: Forward+
 (Vulkan).
@@ -19,11 +20,21 @@ Windows may show "Windows protected your PC". Click **More info**, then
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
 
-## The nine weapons in v0.13.0
+## New in v0.14.0
+
+- **The city is four times bigger.** The old 64 m block stays in the north-west
+  corner. Three new blocks add 12 buildings, street lights, crates and gas
+  barrels over 128 m by 128 m. Two new streets divide the four blocks.
+- **Flying mode.** Press V to fly. Space goes up, Ctrl goes down, Shift is fast,
+  and V again lands. The move keys follow the camera, so you can look up and
+  fly over the roofs. The body has no collision while flying, so you can pass
+  through walls. The HUD shows the fly controls.
+
+## The nine weapons in v0.14.0
 
 Every weapon now has its own damage shape, reach, speed and power. These are
 the numbers in the code (`scripts/weapon/weapon_system.gd`) and the result of
-one smoke run on the same test wall. One cell is 0.4 m.
+one smoke run on the same test wall. One cell is 0.5 m.
 
 | Key | Weapon | Damage shape | Reach and depth | Speed and timing | Power |
 | --- | --- | --- | --- | --- | --- |
@@ -45,10 +56,10 @@ destruction the old seven could not do.
 | 8 | Singularity | A slow violet orb that sticks where it lands. It then pulls instead of pushing: loose debris, props and light pieces are dragged inward for 1.5 s, the walls peel toward it and cracks run outward as cells are sucked away. It ends with an inward crump, a small flash and a tight pile, then a short pressure pulse that flattens what is left. The pull also adds load to the support map, so a heavy steel frame bends and falls. No fire. Dark, quiet and heavy. | 18 m/s, 25 m flight; 12 m pull radius; 3.2 m crush and 4.3 m pulse; 2 charges, 6 s reload after both |
 | 9 | Tunnel Torpedo | A fast round that levels out on the ground or a floor and bores 7 m under the surface at 11 m/s, leaving a 1.7 m open tunnel. It trails dust, rumbles, and makes thin cracks with dust above it as it passes. At the end it blows a 4.4 m chamber and cuts a 13 x 13 x 2.4 m pit, so a building over it loses its ground and falls in. Two rounds can go back to back for a longer tunnel. | 46 m/s on the way in; 2 rounds, 7 s reload after both |
 
-One smoke run on the same headless VM: the Singularity removed 637 cells,
-made 146 debris pieces and pulled 74 loose bodies inward, with 9 of them
+One smoke run on the same headless VM: the Singularity removed 640 cells,
+made 241 debris pieces and pulled 101 loose bodies inward, with 17 of them
 measured closer to the well (the smoke seeds 16 loose cells so the pull check
-has bodies). Its worst frame was 15.22 ms and its p95 was 7.58 ms. The pull adds load to the support map: a heavy steel frame with 240
+has bodies). Its worst frame was 13.79 ms and its p95 was 7.14 ms. The pull adds load to the support map: a heavy steel frame with 240
 metal cells loses 120; 44 of its remaining metal cells carry the pull strain,
 and the frame falls. The torpedo cut 62 cells through a
 wall in its weapon test. Fired under the wooden house it dropped 1,264 cells,
@@ -84,10 +95,11 @@ A full stack means several blasts adding up to the trauma cap. The shake fades
 in about 0.2 s (decay 7 per second). The old default at 25 could move the
 camera about 30 cm; the new one is 7 cm for a nuke.
 
-## What is in the game (v0.13.0)
+## What is in the game (v0.14.0)
 
-The world, the lighting, the materials, the grade and the good sounds are the
-same as v0.9.0, and the blast look is untouched. This release reworks how
+The materials, the grade and the good sounds are the same as v0.9.0, and the
+blast look is untouched. The city is now four blocks over 128 m and has fly
+mode; the lighting reaches the new blocks. This release reworks how
 destruction feels and how its sound ends; the list below is the game as it
 stands.
 
@@ -162,7 +174,7 @@ stands.
   particle build can still take longer than a frame, so the smoke test allows
   20 ms. The nuke damage still arrives in 17 small batches over about 1.5 s.
 
-Still here from v0.7.1: the fixed self-updater, RESET MAP, the city block, the
+Still here from v0.7.1: the fixed self-updater, RESET MAP, the city, the
 props, fire that spreads through wood and the gas barrels that fly and blow.
 
 If you run v0.7.0 or older, install this build by hand one time. The old
@@ -174,7 +186,9 @@ updater is the broken part, so it cannot replace itself.
 | --- | --- |
 | W A S D | walk |
 | Shift | run |
-| Space | jump |
+| Space | jump; in fly mode, go up |
+| Ctrl | in fly mode, go down |
+| V | fly mode on / off |
 | Mouse | look |
 | 1 to 9 | pick a weapon |
 | Left click | use the active weapon |
@@ -195,7 +209,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.13.0
+python tools/publish.py 0.14.0
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the

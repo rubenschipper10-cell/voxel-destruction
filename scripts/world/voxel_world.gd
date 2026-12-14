@@ -6,8 +6,8 @@ extends Node3D
 ## column that reaches the ground. Cells that hang too far fall as chunks.
 
 const CELL := 0.5
-const CHUNK_SIZE := Vector3i(64, 24, 64)
-const CHUNK_COUNT := Vector2i(2, 2)
+const CHUNK_SIZE := Vector3i(64, 48, 64)
+const CHUNK_COUNT := Vector2i(4, 4)
 const WORLD_CELLS := Vector3i(
 	CHUNK_SIZE.x * CHUNK_COUNT.x,
 	CHUNK_SIZE.y,
@@ -1056,7 +1056,7 @@ func detonate_barrel_near(pos: Vector3, radius: float) -> bool:
 	return false
 
 
-## Part of the block that is gone, in percent of everything that can come
+## Part of the city that is gone, in percent of everything that can come
 ## down. Ground cells do not count, so the number can reach 100.
 func destroy_percent() -> float:
 	if destroyable_total <= 0:

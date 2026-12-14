@@ -100,6 +100,7 @@ func _check_static() -> void:
 		"move_forward", "move_back", "move_left", "move_right", "jump",
 		"sprint", "fire", "pause", "weapon_1", "weapon_2", "weapon_3",
 		"weapon_4", "weapon_5", "weapon_6", "weapon_7", "weapon_8", "weapon_9", "detonate", "reload", "reset_map",
+		"toggle_fly", "fly_down",
 	]:
 		if not InputMap.has_action(action):
 			push_error("smoke: missing input action %s" % action)
@@ -302,8 +303,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.13.0" or Updater.compare_versions("0.13.0", running) != 0:
-		push_error("smoke: running version is not 0.13.0 (%s)" % running)
+	if running != "0.14.0" or Updater.compare_versions("0.14.0", running) != 0:
+		push_error("smoke: running version is not 0.14.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -375,7 +376,97 @@ func _check_wall() -> void:
 		_failed = true
 
 
+func _press_v() -> void:
+	var event := InputEventKey.new()
+	event.physical_keycode = KEY_V
+	event.pressed = true
+	Input.parse_input_event(event)
+	var release := InputEventKey.new()
+	release.physical_keycode = KEY_V
+	release.pressed = false
+	Input.parse_input_event(release)
+
+
+func _check_fly() -> void:
+	var start := _player.global_position
+	_press_v()
+	await _wait(0.2)
+	var fly_label := _hud.find_child("FlyMode", true, false) as Label
+	var entered := bool(_player.get("flying"))
+	var layer := _player.collision_layer
+	var label_on := fly_label != null and fly_label.visible
+	print("smoke: fly entered=%s layer=%d label=%s" % [str(entered), layer, str(label_on)])
+	if not entered:
+		push_error("smoke: the V key did not enter fly mode")
+		_failed = true
+	if layer != 0:
+		push_error("smoke: fly mode kept the body collision")
+		_failed = true
+	if not label_on:
+		push_error("smoke: the HUD did not show the fly label")
+		_failed = true
+	Input.action_press("jump")
+	await _wait(0.6)
+	Input.action_release("jump")
+	var up := _player.global_position.y - start.y
+	print("smoke: fly up=%.2f" % up)
+	if up < 1.0:
+		push_error("smoke: fly mode did not lift the player")
+		_failed = true
+	var top := _player.global_position.y
+	Input.action_press("fly_down")
+	await _wait(0.9)
+	Input.action_release("fly_down")
+	var down := top - _player.global_position.y
+	print("smoke: fly down=%.2f" % down)
+	if down < 0.2:
+		push_error("smoke: Ctrl did not lower the player in fly mode")
+		_failed = true
+	Input.action_press("move_forward")
+	await _wait(0.4)
+	var slow := _player.velocity.length()
+	Input.action_press("sprint")
+	await _wait(0.4)
+	var fast := _player.velocity.length()
+	Input.action_release("sprint")
+	Input.action_release("move_forward")
+	print("smoke: fly speed slow=%.1f fast=%.1f" % [slow, fast])
+	if fast < slow * 1.3:
+		push_error("smoke: Shift did not speed up fly mode")
+		_failed = true
+	_player.global_position = Vector3(127.6, 6.0, 64.0)
+	_player.velocity = Vector3.ZERO
+	await _wait(0.15)
+	print("smoke: fly clamp x=%.2f" % _player.global_position.x)
+	if _player.global_position.x > 127.51:
+		push_error("smoke: fly mode left the world (x=%.2f)" % _player.global_position.x)
+		_failed = true
+	# A landing inside a wall must not restore the walk body.
+	_player.global_position = Vector3(24.0, 3.0, 18.0)
+	_player.velocity = Vector3.ZERO
+	await _wait(0.15)
+	_press_v()
+	await _wait(0.2)
+	if not bool(_player.get("flying")):
+		push_error("smoke: fly mode landed inside a wall")
+		_failed = true
+	# Move to a clear spot, then land for real.
+	_player.global_position = start
+	_player.velocity = Vector3.ZERO
+	_press_v()
+	await _wait(0.25)
+	if bool(_player.get("flying")) or _player.collision_layer != 2:
+		push_error("smoke: fly mode did not return to walking")
+		_failed = true
+	if fly_label != null and fly_label.visible:
+		push_error("smoke: the HUD kept the fly label")
+		_failed = true
+	_player.global_position = start
+	_player.velocity = Vector3.ZERO
+
+
 func _run_tests() -> void:
+	await _check_fly()
 	await _test_barrel()
 	await _run_weapons()
 	await _test_collapse()
@@ -985,6 +1076,12 @@ func _test_blast_parts() -> void:
 ## RESET MAP must put every cell and prop back, clear debris and fire, zero
 ## the goal and return the player to the start, in under one second.
 func _test_reset() -> void:
+	# RESET MAP must leave fly mode and return to the start.
+	_press_v()
+	await _wait(0.15)
+	_player.global_position = Vector3(60.0, 10.0, 60.0)
+	_player.velocity = Vector3.ZERO
+	await _wait(0.1)
 	var initial := int(_world.initial_cell_count)
 	var destroyable := int(_world.destroyable_total)
 	var props_node := _main.get_node("Props")
@@ -1046,6 +1143,9 @@ func _test_reset() -> void:
 		_failed = true
 	if pos.distance_to(Vector3(18.0, 1.2, 8.0)) > 0.6:
 		push_error("smoke: reset did not return the player to the start")
+		_failed = true
+	if bool(_player.get("flying")) or _player.collision_layer != 2:
+		push_error("smoke: reset did not leave fly mode")
 		_failed = true
 	if destroyable <= 0 or destroyable >= initial:
 		push_error("smoke: the goal base is wrong (destroyable=%d initial=%d)" % [destroyable, initial])

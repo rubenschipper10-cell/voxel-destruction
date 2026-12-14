@@ -1,9 +1,10 @@
 class_name CityGenerator
 extends RefCounted
 
-## Builds a small town block out of voxels: ground, roads, ten structures of
-## different sizes and materials, and a few voxel props. Every cell it writes
-## is destructible.
+## Builds a four-block city out of voxels: ground, two new streets, twenty-two
+## structures of different sizes and materials, and voxel props. Every cell it
+## writes is destructible. The original block stays in the north-west corner;
+## the other three blocks extend the city east and south.
 
 const GROUND_TOP := 1 # last solid ground layer (cell y = 0 and 1)
 
@@ -28,6 +29,22 @@ static func build(w: VoxelWorld) -> void:
 	# Brick kiosk / cafe on the pavement.
 	_building(w, Rect2i(112, 50, 14, 22), 6, 6, VoxelMaterials.BRICK, VoxelMaterials.CONCRETE, 3, 4)
 	_kiosk_window(w, Rect2i(112, 50, 14, 22))
+	# The city grew east and south: three more blocks and twelve buildings.
+	# North-east block.
+	_building(w, Rect2i(150, 28, 32, 30), 16, 5, VoxelMaterials.BRICK, VoxelMaterials.CONCRETE, 4, 5)
+	_building(w, Rect2i(196, 30, 40, 30), 12, 6, VoxelMaterials.CONCRETE, VoxelMaterials.CONCRETE, 5, 6)
+	_building(w, Rect2i(150, 76, 26, 40), 9, 4, VoxelMaterials.WOOD, VoxelMaterials.CONCRETE, 4, 4)
+	_building(w, Rect2i(190, 78, 46, 38), 20, 5, VoxelMaterials.CONCRETE, VoxelMaterials.CONCRETE, 6, 6, true)
+	# South-west block.
+	_building(w, Rect2i(24, 164, 34, 32), 14, 5, VoxelMaterials.CONCRETE, VoxelMaterials.CONCRETE, 4, 5)
+	_building(w, Rect2i(72, 160, 28, 26), 8, 4, VoxelMaterials.WOOD, VoxelMaterials.CONCRETE, 4, 4)
+	_building(w, Rect2i(20, 210, 40, 30), 10, 5, VoxelMaterials.BRICK, VoxelMaterials.CONCRETE, 4, 5)
+	_building(w, Rect2i(76, 204, 36, 36), 18, 6, VoxelMaterials.CONCRETE, VoxelMaterials.CONCRETE, 5, 6)
+	# South-east block.
+	_building(w, Rect2i(150, 160, 30, 34), 16, 5, VoxelMaterials.BRICK, VoxelMaterials.CONCRETE, 4, 5)
+	_building(w, Rect2i(196, 164, 40, 30), 20, 5, VoxelMaterials.CONCRETE, VoxelMaterials.CONCRETE, 6, 6)
+	_building(w, Rect2i(152, 210, 36, 36), 9, 4, VoxelMaterials.WOOD, VoxelMaterials.CONCRETE, 4, 4)
+	_building(w, Rect2i(202, 210, 40, 40), 12, 6, VoxelMaterials.METAL, VoxelMaterials.CONCRETE, 5, 5, true)
 	# A low garden wall and an overpass over the side street.
 	_low_wall(w, Rect2i(112, 42, 15, 2))
 	_overpass(w)
@@ -37,24 +54,49 @@ static func build(w: VoxelWorld) -> void:
 
 
 static func _ground(w: VoxelWorld) -> void:
+	var max_x := VoxelWorld.WORLD_CELLS.x - 1
+	var max_z := VoxelWorld.WORLD_CELLS.z - 1
 	# Two solid layers everywhere so blasts can dig craters.
-	w.fill_box(Vector3i(0, 0, 0), Vector3i(127, 0, 127), VoxelMaterials.ASPHALT)
-	w.fill_box(Vector3i(0, 1, 0), Vector3i(127, 1, 127), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(0, 0, 0), Vector3i(max_x, 0, max_z), VoxelMaterials.ASPHALT)
+	w.fill_box(Vector3i(0, 1, 0), Vector3i(max_x, 1, max_z), VoxelMaterials.CONCRETE)
 	# Main road along the north edge and a side street along the west edge.
-	w.fill_box(Vector3i(0, 1, 0), Vector3i(127, 1, 19), VoxelMaterials.ASPHALT)
-	w.fill_box(Vector3i(0, 1, 0), Vector3i(13, 1, 127), VoxelMaterials.ASPHALT)
-	# Kerb line: one cell of concrete back on the pavement edge.
-	w.fill_box(Vector3i(0, 1, 20), Vector3i(127, 1, 20), VoxelMaterials.CONCRETE)
-	w.fill_box(Vector3i(14, 1, 0), Vector3i(14, 1, 127), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(0, 1, 0), Vector3i(max_x, 1, 19), VoxelMaterials.ASPHALT)
+	w.fill_box(Vector3i(0, 1, 0), Vector3i(13, 1, max_z), VoxelMaterials.ASPHALT)
+	# Two more streets divide the city into four blocks.
+	w.fill_box(Vector3i(128, 1, 0), Vector3i(141, 1, max_z), VoxelMaterials.ASPHALT)
+	w.fill_box(Vector3i(0, 1, 128), Vector3i(max_x, 1, 147), VoxelMaterials.ASPHALT)
+	# Kerb lines, kept out of the junctions.
+	w.fill_box(Vector3i(14, 1, 20), Vector3i(14, 1, 127), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(14, 1, 148), Vector3i(14, 1, max_z), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(127, 1, 20), Vector3i(127, 1, 127), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(127, 1, 148), Vector3i(127, 1, max_z), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(142, 1, 20), Vector3i(142, 1, 127), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(142, 1, 148), Vector3i(142, 1, max_z), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(14, 1, 20), Vector3i(127, 1, 20), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(142, 1, 20), Vector3i(max_x, 1, 20), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(14, 1, 127), Vector3i(127, 1, 127), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(142, 1, 127), Vector3i(max_x, 1, 127), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(14, 1, 148), Vector3i(127, 1, 148), VoxelMaterials.CONCRETE)
+	w.fill_box(Vector3i(142, 1, 148), Vector3i(max_x, 1, 148), VoxelMaterials.CONCRETE)
 
 
-static func _building(w: VoxelWorld, rect: Rect2i, height: int, floor_h: int, wall_mat: int, floor_mat: int, door_w: int, door_h: int) -> void:
+## A concrete pillar from the ground to the roof, for the widest new floors.
+static func _column(w: VoxelWorld, cx: int, cz: int, top: int) -> void:
+	for y in range(GROUND_TOP + 1, top + 1):
+		for dx in range(-1, 2):
+			for dz in range(-1, 2):
+				w.set_cell(cx + dx, y, cz + dz, VoxelMaterials.CONCRETE)
+
+
+static func _building(w: VoxelWorld, rect: Rect2i, height: int, floor_h: int, wall_mat: int, floor_mat: int, door_w: int, door_h: int, with_column := false) -> void:
 	var x0 := rect.position.x
 	var x1 := rect.position.x + rect.size.x - 1
 	var z0 := rect.position.y
 	var z1 := rect.position.y + rect.size.y - 1
 	var base := GROUND_TOP + 1 # first wall layer, flush with the pavement
 	var top := base + height
+	if with_column:
+		_column(w, (x0 + x1) / 2, (z0 + z1) / 2, top)
 
 	# Ground floor is flush with the pavement, so the player can walk in.
 	w.fill_box(Vector3i(x0, GROUND_TOP, z0), Vector3i(x1, GROUND_TOP, z1), floor_mat)
@@ -195,6 +237,13 @@ static func _props(w: VoxelWorld) -> void:
 	# Concrete blocks along the pavement.
 	w.fill_box(Vector3i(52, 2, 22), Vector3i(56, 3, 24), VoxelMaterials.CONCRETE)
 	w.fill_box(Vector3i(44, 2, 22), Vector3i(47, 2, 23), VoxelMaterials.CONCRETE)
+	# The new blocks: crates near the corners and a few more gas barrels.
+	_crate(w, 148, 24, 3)
+	_crate(w, 146, 150, 3)
+	_crate(w, 238, 150, 3)
+	_gas_barrel(w, 156, 120)
+	_gas_barrel(w, 60, 200)
+	_gas_barrel(w, 244, 200)
 
 
 static func _crate(w: VoxelWorld, x0: int, z0: int, size_cells: int) -> void:
@@ -238,3 +287,11 @@ static func _lights(w: VoxelWorld) -> void:
 	w.add_light(Vector3(50.0, 3.2, 16.0), Color(1.0, 0.90, 0.75), 1.8, 9.0)
 	w.add_light(Vector3(47.0, 4.0, 30.0), warm, 2.2, 12.0)
 	w.add_light(Vector3(59.0, 4.0, 30.0), warm, 1.2, 8.0)
+	# The new blocks.
+	w.add_light(Vector3(160 * 0.5, 4.0, 40 * 0.5), warm, 1.8, 9.0)
+	w.add_light(Vector3(212 * 0.5, 4.0, 44 * 0.5), warm, 2.0, 10.0)
+	w.add_light(Vector3(168 * 0.5, 4.0, 90 * 0.5), warm, 1.6, 8.0)
+	w.add_light(Vector3(40 * 0.5, 4.0, 178 * 0.5), warm, 1.8, 9.0)
+	w.add_light(Vector3(88 * 0.5, 4.0, 220 * 0.5), warm, 2.0, 10.0)
+	w.add_light(Vector3(170 * 0.5, 4.0, 178 * 0.5), warm, 1.8, 9.0)
+	w.add_light(Vector3(220 * 0.5, 4.0, 230 * 0.5), warm, 2.0, 10.0)

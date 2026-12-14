@@ -4,7 +4,7 @@ extends Node3D
 ## One voxel chunk: data array + one MultiMesh for drawing + collision boxes.
 
 const CELL := 0.5
-const SIZE := Vector3i(64, 24, 64)
+const SIZE := Vector3i(64, 48, 64)
 const TILE := 8 # XZ size of one collision tile (kept small so a rebuild is cheap)
 const BAND := 8 # height of one collision tile, so a hole only rebuilds its band
 static var max_rebuild_usec := 0

@@ -146,6 +146,9 @@ func _spawn_all() -> void:
 	_car(Vector3(7.0, 1.0, 5.4), Color(0.35, 0.13, 0.12))
 	_car(Vector3(30.0, 1.0, 6.2), Color(0.16, 0.24, 0.34))
 	_car(Vector3(44.0, 1.0, 6.6), Color(0.55, 0.52, 0.45))
+	# The new streets.
+	_car(Vector3(100.0, 1.0, 68.0), Color(0.22, 0.30, 0.26))
+	_car(Vector3(3.4, 1.0, 105.0), Color(0.42, 0.30, 0.18))
 
 	# Four street lamps.
 	for pos in [
@@ -153,6 +156,8 @@ func _spawn_all() -> void:
 		Vector3(54.0, 2.6, 30.0),
 		Vector3(80.0, 2.6, 44.0),
 		Vector3(30.0, 2.6, 78.0),
+		Vector3(70.0, 2.6, 50.0),
+		Vector3(70.0, 2.6, 100.0),
 	]:
 		_lamp(pos)
 

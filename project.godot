@@ -6,8 +6,8 @@ config_version=5
 [application]
 
 config/name="Voxel Destruction"
-config/description="First-person voxel city block with an explosive launcher."
-config/version="0.13.0"
+config/description="First-person voxel city with an explosive launcher."
+config/version="0.14.0"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.8", "Forward Plus")
 boot_splash/bg_color=Color(0.05, 0.06, 0.08, 1)
@@ -42,6 +42,14 @@ move_right={
 jump={
 "deadzone": 0.2,
 "events": [Object(InputEventKey,"device":-1,"physical_keycode":32)]
+}
+toggle_fly={
+"deadzone": 0.2,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":86)]
+}
+fly_down={
+"deadzone": 0.2,
+"events": [Object(InputEventKey,"device":-1,"physical_keycode":4194326)]
 }
 sprint={
 "deadzone": 0.2,

@@ -1,6 +1,9 @@
 # How to play Voxel Destruction
 
-Version 0.13.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
+Version 0.14.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
+
+The city is four blocks on 128 m by 128 m. The old block is in the north-west;
+the new blocks are east and south.
 
 ## Step 1 - Download the one file
 
@@ -32,7 +35,9 @@ to any folder you like.
 | Mouse | look |
 | W A S D | walk |
 | Shift | run |
-| Space | jump |
+| Space | jump; in fly mode, go up |
+| Ctrl | in fly mode, go down |
+| V | fly mode on / off |
 | 1 | Hammer |
 | 2 | Rocket launcher |
 | 3 | C4 |
@@ -57,14 +62,21 @@ to any folder you like.
 
 Press **R**, or press Esc and click **RESET MAP**. Every cell comes back, all
 debris and fire go, every prop stands where it started, the goal goes to 0 and
-you go back to the start point. It takes about 0.2 s and the screen does not
+you go back to the start point. It takes under a second and the screen does not
 reload.
 
 ### Goal
 
-The corner shows how much of the block you have destroyed and how many fuel
-tanks are left. Blow up every fuel tank, or take the whole block apart. The
+The corner shows how much of the city you have destroyed and how many fuel
+tanks are left. Blow up every fuel tank, or take the whole city apart. The
 percent counts only the parts that can come down, so 100% is possible.
+
+### Flying
+
+Press **V** to fly. In fly mode, **Space** goes up, **Ctrl** goes down and
+**Shift** is fast. The move keys follow where you look. Press **V** again to
+land; gravity takes over. You pass through walls while flying, and the HUD
+shows the fly controls.
 
 ### Graphics
 

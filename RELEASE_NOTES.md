@@ -1,12 +1,12 @@
-Voxel Destruction v0.13.0.
+Voxel Destruction v0.14.0.
 
-- Cracks stay after a hit. A blast or cut leaves a darker, weakened rim. A
-  second blast or hammer hit on the same spot reaches further. Badly cracked
-  concrete or wood holds less weight. RESET MAP clears every crack.
-- Rested rubble is solid. Merged pieces get a coarse collider, so new rubble
-  lands on the heap instead of falling through it.
-- The crack colour work is spread over frames. A wide blast does not pay for
-  the whole rim in its damage frame.
-- Checked with the smoke, collapse and destruction tests.
+- The city is four times bigger: 128 m by 128 m, four blocks around a grid of
+  streets. The old block is unchanged; three new blocks add twelve buildings,
+  street lights, crates and gas barrels.
+- Flying mode: press V to fly. Space goes up, Ctrl goes down, Shift is fast,
+  and V again lands. The move keys follow the camera. You pass through walls
+  while flying and can land on roofs.
+- The HUD says CITY DESTROYED and shows the fly controls while flying.
+- The smoke check covers fly on and off and the bigger city.
 
 Source is on main at this tag.

@@ -34,7 +34,7 @@ func apply_preset(index: int) -> void:
 	_env.sdfgi_bounce_feedback = 0.7
 	_env.sdfgi_use_occlusion = p >= 2
 	_env.sdfgi_read_sky_light = true
-	_env.sdfgi_max_distance = 50.0 if p == 1 else (80.0 if p == 2 else 110.0)
+	_env.sdfgi_max_distance = 80.0 if p == 1 else (130.0 if p == 2 else 170.0)
 	_env.sdfgi_normal_bias = 1.1
 	_env.sdfgi_probe_bias = 1.1
 
@@ -58,7 +58,7 @@ func apply_preset(index: int) -> void:
 
 	if _sun != null:
 		_sun.shadow_enabled = true
-		_sun.directional_shadow_max_distance = 60.0 if p == 0 else (85.0 if p == 1 else 120.0)
+		_sun.directional_shadow_max_distance = 100.0 if p == 0 else (140.0 if p == 1 else 180.0)
 		_sun.light_volumetric_fog_energy = 1.2 + 0.2 * float(p)
 
 	var shadow_size: int = [1024, 2048, 4096, 4096][p]
@@ -128,7 +128,7 @@ func _setup_environment() -> void:
 	env.volumetric_fog_density = 0.012
 	env.volumetric_fog_albedo = Color(0.90, 0.86, 0.82)
 	env.volumetric_fog_anisotropy = 0.55
-	env.volumetric_fog_length = 70.0
+	env.volumetric_fog_length = 160.0
 	env.volumetric_fog_ambient_inject = 0.35
 	env.volumetric_fog_gi_inject = 0.6
 
@@ -156,7 +156,7 @@ func _setup_sun() -> void:
 	sun.shadow_normal_bias = 1.2
 	sun.shadow_blur = 1.6
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 85.0
+	sun.directional_shadow_max_distance = 140.0
 	sun.directional_shadow_split_1 = 0.06
 	sun.directional_shadow_split_2 = 0.18
 	sun.directional_shadow_split_3 = 0.45
