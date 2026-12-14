@@ -1,0 +1,420 @@
+diff --git a/tools/destruction_test.gd b/tools/destruction_test.gd
+new file mode 100644
+index 0000000..7155344
+--- /dev/null
++++ b/tools/destruction_test.gd
+@@ -0,0 +1,205 @@
++extends SceneTree
++
++## Headless check for the staged crack model and the solid rubble heap.
++## Run: godot --headless --path . --script res://tools/destruction_test.gd
++##
++## The crack test fires twice into the same patch of road: the first hit leaves
++## a cracked rim, and the second must reach further into it. The road is always
++## supported, so no collapse hides the result. The heap test drops one small
++## block, waits for it to merge, checks that downward rays now hit the heap
++## body instead of the street, and resets to prove the heap shapes are cleared.
++
++var _main: Node3D
++var _world: VoxelWorld
++var _debris: Node
++var _failed := false
++var _started := false
++
++
++func _initialize() -> void:
++	var packed: PackedScene = load("res://scenes/main.tscn")
++	if packed == null:
++		push_error("destruction: could not load main.tscn")
++		_failed = true
++		return
++	_main = packed.instantiate() as Node3D
++	root.add_child(_main)
++	current_scene = _main
++	_world = _main.get_node_or_null("VoxelWorld") as VoxelWorld
++	_debris = _main.get_node_or_null("Debris")
++
++
++func _process(_delta: float) -> bool:
++	if _started:
++		return false
++	_started = true
++	_run()
++	return false
++
++
++func _run() -> void:
++	await create_timer(0.5).timeout
++	if _failed or _world == null or _debris == null:
++		if _world == null or _debris == null:
++			push_error("destruction: main scene is missing the world or the debris")
++		_finish()
++		return
++
++	var ground := _ground_at(Vector3(24.0, 8.0, 13.0))
++	if ground.is_empty():
++		push_error("destruction: no ground found for the crack test")
++		_failed = true
++		_finish()
++		return
++	var center: Vector3 = ground["position"] + Vector3(ground["normal"]) * -0.12
++	var live_before := _world.live_cell_count()
++
++	var first: Dictionary = _world.destroy_sphere(center, 1.0)
++	await create_timer(0.15).timeout
++	var first_count := int(first.get("count", 0))
++	var first_max := _max_dist(first.get("positions", []), center)
++	var cracked := _world.cracked_count()
++	print("destruction: first hit cells=%d reach=%.2f cracked=%d" % [first_count, first_max, cracked])
++	if first_count <= 0:
++		push_error("destruction: the first blast removed no cells")
++		_failed = true
++	if cracked <= 0:
++		push_error("destruction: the first blast left no cracked rim")
++		_failed = true
++	var damage := _max_rim_damage(first.get("positions", []))
++	print("destruction: worst crack level on a solid rim cell=%d" % damage)
++	if damage < 1:
++		push_error("destruction: no solid rim cell carries a crack")
++		_failed = true
++
++	var second: Dictionary = _world.destroy_sphere(center, 1.0)
++	await create_timer(0.15).timeout
++	var second_count := int(second.get("count", 0))
++	var second_max := _max_dist(second.get("positions", []), center)
++	print("destruction: second hit cells=%d reach=%.2f cracked=%d" % [second_count, second_max, _world.cracked_count()])
++	if second_count <= 0:
++		push_error("destruction: the second blast removed no cells")
++		_failed = true
++	if second_max <= first_max + 0.01:
++		push_error("destruction: the cracked rim did not reach further (%.2f -> %.2f)" % [first_max, second_max])
++		_failed = true
++
++	_main.call("reset_map")
++	await create_timer(0.4).timeout
++	var live_after := _world.live_cell_count()
++	print("destruction: reset cracks=%d live=%d (before %d)" % [_world.cracked_count(), live_after, live_before])
++	if _world.cracked_count() != 0:
++		push_error("destruction: RESET MAP did not clear the cracks")
++		_failed = true
++	if live_after != live_before:
++		push_error("destruction: RESET MAP did not bring every cell back")
++		_failed = true
++
++	var heap_ground := _ground_at(Vector3(30.0, 8.0, 24.0))
++	if heap_ground.is_empty():
++		push_error("destruction: no ground found for the heap test")
++		_failed = true
++		_finish()
++		return
++	var cell := VoxelWorld.CELL
++	var base := Vector3i(
++		int(floor(float(heap_ground["position"].x) / cell)),
++		int(floor(float(heap_ground["position"].y) / cell)),
++		int(floor(float(heap_ground["position"].z) / cell))
++	)
++	var cells: Array[Vector3i] = []
++	for dz in 2:
++		for dy in 2:
++			for dx in 2:
++				cells.append(Vector3i(base.x + dx, base.y + 4 + dy, base.z + dz))
++	var size := Vector3(2.0, 2.0, 2.0) * cell
++	var block_center := Vector3(base) * cell + Vector3(0.0, 4.0 * cell, 0.0) + size * 0.5
++	var group := {
++		"cells": cells,
++		"material": VoxelMaterials.CONCRETE,
++		"count": cells.size(),
++		"size": size,
++		"center": block_center,
++	}
++	_debris.call("spawn_chunks", [group], Vector3.ZERO, 0.0)
++	var waited := 0.0
++	while waited < 8.0 and int(_debris.call("merged_count")) <= 0:
++		await create_timer(0.25).timeout
++		waited += 0.25
++	var merged := int(_debris.call("merged_count"))
++	var shapes := int(_debris.call("heap_shapes"))
++	var heap := _debris.get_node_or_null("RubbleHeap")
++	var heap_hits := 0
++	if heap != null:
++		for ox in [-0.4, 0.0, 0.4]:
++			for oz in [-0.4, 0.0, 0.4]:
++				var probe := _ray_down(block_center + Vector3(ox, 0.0, oz), 6.0)
++				if not probe.is_empty() and probe.get("collider") == heap:
++					heap_hits += 1
++	print("destruction: heap merged=%d shapes=%d ray_hits=%d after %.2fs" % [merged, shapes, heap_hits, waited])
++	if merged <= 0:
++		push_error("destruction: the test block never settled into the heap")
++		_failed = true
++	if shapes <= 0:
++		push_error("destruction: the resting heap has no collider")
++		_failed = true
++	if heap_hits <= 0:
++		push_error("destruction: a probe through the heap hit the street, not the heap")
++		_failed = true
++
++	_main.call("reset_map")
++	await create_timer(0.4).timeout
++	var shapes_after := int(_debris.call("heap_shapes"))
++	print("destruction: heap shapes after reset=%d" % shapes_after)
++	if shapes_after != 0:
++		push_error("destruction: RESET MAP did not clear the heap colliders")
++		_failed = true
++	_finish()
++
++
++func _ground_at(from: Vector3) -> Dictionary:
++	var query := PhysicsRayQueryParameters3D.create(from, from - Vector3.UP * 20.0, 1)
++	return _main.get_world_3d().direct_space_state.intersect_ray(query)
++
++
++func _ray_down(from: Vector3, distance: float) -> Dictionary:
++	var query := PhysicsRayQueryParameters3D.create(from, from - Vector3.UP * distance, 1)
++	return _main.get_world_3d().direct_space_state.intersect_ray(query)
++
++
++func _max_dist(positions: Array, center: Vector3) -> float:
++	var best := 0.0
++	for p in positions:
++		var v: Vector3 = p
++		best = maxf(best, v.distance_to(center))
++	return best
++
++
++## Looks at the six neighbours of the removed cells for the highest crack on a
++## cell that is still solid. Air keeps no crack.
++func _max_rim_damage(positions: Array) -> int:
++	var best := 0
++	for p in positions:
++		var v: Vector3 = p
++		var cell := Vector3i(
++			int(floor(v.x / VoxelWorld.CELL)),
++			int(floor(v.y / VoxelWorld.CELL)),
++			int(floor(v.z / VoxelWorld.CELL))
++		)
++		for d in VoxelWorld.NEIGHBOURS:
++			var gx: int = cell.x + d.x
++			var gy: int = cell.y + d.y
++			var gz: int = cell.z + d.z
++			if _world.cell_material(gx, gy, gz) == 0:
++				continue
++			best = maxi(best, _world.damage_at_cell(gx, gy, gz))
++	return best
++
++
++func _finish() -> void:
++	if _failed:
++		print("DESTRUCTION_RESULT: FAIL")
++		quit(1)
++	else:
++		print("DESTRUCTION_RESULT: OK")
++		quit(0)
+diff --git a/tools/publish.py b/tools/publish.py
+index 1cafa54..f714e18 100644
+--- a/tools/publish.py
++++ b/tools/publish.py
+@@ -12,16 +12,24 @@ rubenschipper10-cell/voxel-destruction with the zip, the exe and version.json
+ attached. The token comes from GH_TOKEN or GITHUB_TOKEN. If neither is set the
+ script asks for one. Nothing is published without a token.
+ 
++The release is made as a draft first. Each uploaded asset is checked against
++the local file by size and sha256 digest. Only after all three pass does the
++release become public. Then the public URLs are downloaded again and checked,
++including /releases/latest/download/version.json. A failed check leaves the
++release a draft, so the old latest build stays in place.
++
+ This script never runs by itself and never pushes to the repository.
+ """
+ 
+ import argparse
+ import getpass
++import hashlib
+ import json
+ import os
+ import re
+ import subprocess
+ import sys
++import time
+ import urllib.error
+ import urllib.request
+ import zipfile
+@@ -35,6 +43,7 @@ VERSION_JSON = ROOT / "build" / "version.json"
+ PROJECT = ROOT / "project.godot"
+ PRESETS = ROOT / "export_presets.cfg"
+ EXE_NAME = "VoxelDestruction.exe"
++LATEST_VERSION_URL = "https://github.com/%s/releases/latest/download/version.json" % REPO
+ 
+ 
+ def fail(message):
+@@ -148,6 +157,79 @@ def upload(upload_url, token, path, name):
+             return json.loads(response.read().decode("utf-8"))
+ 
+ 
++def sha256_file(path):
++    digest = hashlib.sha256()
++    with path.open("rb") as handle:
++        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
++            digest.update(chunk)
++    return digest.hexdigest()
++
++
++def md5_file(path):
++    digest = hashlib.md5()
++    with path.open("rb") as handle:
++        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
++            digest.update(chunk)
++    return digest.hexdigest()
++
++
++def asset_url(tag, name):
++    return "https://github.com/%s/releases/download/%s/%s" % (REPO, tag, name)
++
++
++def fetch(url, attempts=8, delay=3.0):
++    for attempt in range(attempts):
++        request = urllib.request.Request(url, headers={"User-Agent": "voxel-destruction-publish"})
++        try:
++            with urllib.request.urlopen(request, timeout=300) as response:
++                return response.read()
++        except urllib.error.HTTPError as error:
++            if error.code == 404 and attempt < attempts - 1:
++                time.sleep(delay)
++                continue
++            fail("could not download %s (%d): %s" % (url, error.code, error.read().decode("utf-8", "replace")))
++        except (urllib.error.URLError, TimeoutError) as error:
++            if attempt < attempts - 1:
++                time.sleep(delay)
++                continue
++            fail("could not download %s: %s" % (url, error))
++
++
++def check_public(version, tag, zip_path):
++    expected = [
++        (EXE_NAME, EXE, b"MZ"),
++        (zip_path.name, zip_path, b"PK"),
++        ("version.json", VERSION_JSON, None),
++    ]
++    print("")
++    print("public check:")
++    for name, path, magic in expected:
++        data = fetch(asset_url(tag, name))
++        size = len(data)
++        got_md5 = hashlib.md5(data).hexdigest()
++        ok = size == path.stat().st_size and got_md5 == md5_file(path)
++        if magic is not None and not data.startswith(magic):
++            ok = False
++        print("  %-34s %12d bytes  md5 %s  %s" % (name, size, got_md5, "OK" if ok else "FAIL"))
++        if not ok:
++            fail("the public asset %s does not match the local file" % name)
++    info = json.loads(fetch(asset_url(tag, "version.json")).decode("utf-8"))
++    if str(info.get("version", "")) != version:
++        fail("version.json says %s, expected %s" % (info.get("version"), version))
++    if int(info.get("size", 0)) != EXE.stat().st_size:
++        fail("version.json size %s does not match the exe" % info.get("size"))
++    # The /latest redirect can lag a few seconds behind the publish step.
++    latest = {}
++    for attempt in range(10):
++        latest = json.loads(fetch(LATEST_VERSION_URL).decode("utf-8"))
++        if str(latest.get("version", "")) == version:
++            print("  latest/download/version.json -> %s" % version)
++            return
++        if attempt < 9:
++            time.sleep(2.0)
++    fail("latest/download/version.json still says %s, expected %s" % (latest.get("version"), version))
++
++
+ def publish(version, tag, notes, zip_path):
+     token = read_token()
+     if not token:
+@@ -159,10 +241,12 @@ def publish(version, tag, notes, zip_path):
+             token,
+             {
+                 "tag_name": tag,
+-                "name": tag,
++                "name": "Voxel Destruction " + tag,
+                 "body": notes,
+-                "draft": False,
++                "draft": True,
+                 "prerelease": False,
++                "make_latest": "false",
++                "target_commitish": "main",
+             },
+         )
+     except urllib.error.HTTPError as error:
+@@ -171,16 +255,61 @@ def publish(version, tag, notes, zip_path):
+             fail("release %s already exists: %s" % (tag, text))
+         fail("GitHub said %d: %s" % (error.code, text))
+ 
++    release_id = int(release["id"])
+     upload_url = release["upload_url"].split("{")[0]
++    files = [(EXE_NAME, EXE), (zip_path.name, zip_path), ("version.json", VERSION_JSON)]
++    assets = []
++    try:
++        for name, path in files:
++            assets.append(upload(upload_url + "?name=" + name, token, path, name))
++    except urllib.error.HTTPError as error:
++        fail("the draft release %s was made but an upload failed (%d): %s" % (
++            tag, error.code, error.read().decode("utf-8", "replace")))
++
++    # This is the rule that v0.12.1 needed: check the stored bytes before the
++    # release can become the latest download.
++    for (name, path), asset in zip(files, assets):
++        want_size = path.stat().st_size
++        got_size = int(asset.get("size", -1))
++        digest = str(asset.get("digest", ""))
++        if got_size != want_size:
++            fail("asset %s is %d bytes, expected %d; the release stays a draft" % (name, got_size, want_size))
++        if digest.startswith("sha256:"):
++            want_digest = "sha256:" + sha256_file(path)
++            if digest != want_digest:
++                fail("asset %s digest does not match; the release stays a draft" % name)
++        print("stored %s: %d bytes, digest %s" % (name, got_size, digest or "not reported"))
++
+     try:
+-        upload(upload_url + "?name=" + EXE_NAME, token, EXE, EXE_NAME)
+-        upload(upload_url + "?name=" + zip_path.name, token, zip_path, zip_path.name)
+-        upload(upload_url + "?name=version.json", token, VERSION_JSON, "version.json")
++        published = api(
++            "https://api.github.com/repos/%s/releases/%d" % (REPO, release_id),
++            token,
++            {"draft": False, "prerelease": False, "make_latest": "true"},
++            method="PATCH",
++        )
+     except urllib.error.HTTPError as error:
+-        fail("the release was made but an upload failed (%d): %s" % (error.code, error.read().decode("utf-8", "replace")))
++        fail("the release is a verified draft but could not be published (%d): %s" % (
++            error.code, error.read().decode("utf-8", "replace")))
++
++    try:
++        check_public(version, tag, zip_path)
++    except SystemExit:
++        # The public bytes are wrong. Take the release out of latest at once,
++        # so the old build stays the one players get.
++        try:
++            api(
++                "https://api.github.com/repos/%s/releases/%d" % (REPO, release_id),
++                token,
++                {"prerelease": True, "make_latest": "false"},
++                method="PATCH",
++            )
++            print("marked the release prerelease; latest is not this build")
++        except Exception as error:
++            print("could not mark the release prerelease: %s" % error)
++        raise
+ 
+     print("")
+-    print("published: " + release["html_url"])
++    print("published: " + published["html_url"])
+ 
+ 
+ def main():
+@@ -201,7 +330,8 @@ def main():
+     make_version_json(version)
+ 
+     if args.dry_run:
+-        print("dry run: no release was made")
++        print("dry run: exe %d bytes, zip %d bytes, no release was made" % (
++            EXE.stat().st_size, zip_path.stat().st_size))
+         return
+ 
+     tag = "v" + version
