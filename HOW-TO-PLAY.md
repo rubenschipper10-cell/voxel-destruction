@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.14.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
+Version 0.15.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
 
 The city is four blocks on 128 m by 128 m. The old block is in the north-west;
 the new blocks are east and south.

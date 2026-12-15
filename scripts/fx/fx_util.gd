@@ -10,6 +10,11 @@ static var _grit_material: StandardMaterial3D
 static var _dust_material: StandardMaterial3D
 static var _grit_mesh: BoxMesh
 static var _soft_texture: Texture2D
+## Live dust trails. A collapse can throw many bodies at once, and a particle
+## system on each one would cost more than the dust is worth. The cap keeps
+## the pieces the eye follows and drops the rest.
+static var _trails_alive := 0
+const MAX_TRAILS := 36
 
 
 ## Turns local +Y of a node so that it points along the given surface normal.
@@ -175,8 +180,9 @@ static func grit(parent: Node, pos: Vector3, amount := 8, tint := Color(0.50, 0.
 
 ## A thin dust trail that hangs behind one big piece that flies out of a blast.
 static func trail(body: Node3D, tint: Color) -> void:
-	if body == null or not body.is_inside_tree():
+	if body == null or not body.is_inside_tree() or _trails_alive >= MAX_TRAILS:
 		return
+	_trails_alive += 1
 	var trail := GPUParticles3D.new()
 	trail.name = "DebrisTrail"
 	var process := ParticleProcessMaterial.new()
@@ -222,6 +228,7 @@ static func trail(body: Node3D, tint: Color) -> void:
 			node.emitting = false
 	)
 	tree.create_timer(1.9).timeout.connect(func() -> void:
+		_trails_alive = maxi(0, _trails_alive - 1)
 		var node = instance_from_id(trail_id)
 		if node != null:
 			node.queue_free()
@@ -230,6 +237,7 @@ static func trail(body: Node3D, tint: Color) -> void:
 
 ## Removes every short-lived effect from the map (used by RESET MAP).
 static func clear_transient(tree: SceneTree) -> void:
+	_trails_alive = 0
 	if tree == null:
 		return
 	for node in tree.get_nodes_in_group("transient_fx"):

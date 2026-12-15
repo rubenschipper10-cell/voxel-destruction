@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.14.0
+# Voxel Destruction — v0.15.0
 
 A first-person voxel city that you can take apart. The city is four blocks on
 128 m by 128 m, with a grid of streets. The city, the props and most sounds are
@@ -20,6 +20,34 @@ Windows may show "Windows protected your PC". Click **More info**, then
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
 
+## New in v0.15.0
+
+- **Rubble is broken chunks, not blocks.** Every cell that breaks turns into
+  three or four small pieces. Each piece has its own random turn, its own small
+  random scale and one of three shapes: a chunky chip, a flat shard or a long
+  splinter. Glass comes off in shards and wood in splinters. The physics is
+  unchanged: one cheap convex body still carries the whole piece, and the small
+  chunks are the picture. A body stops at 96 pieces, and drops to two a cell
+  when more than 140 bodies are live, so a nuke cannot blow up the frame.
+- **Surfaces have real material, made in code.** One small texture per material,
+  shared by the whole city and tiled at 1 m: light grey concrete with fine
+  grain, darker patches and pores; a real brick bond with light mortar lines;
+  wood grain along one axis; brushed metal with fine streaks; a coarse road. No
+  art files. The face of a fresh break is darker and dirtier, and grime still
+  collects near the ground. The material colours are the same, so the city
+  still reads the way it did.
+- **Blasts read in layers.** A very short white flash, then a fireball that
+  cools white to orange to grey instead of switching off, then the smoke bank
+  and, on the big blasts, a tight plume that climbs, grows and drifts. The dust
+  ring, the sparks, the grit and the embers are still there. Every count still
+  follows the LOW, MEDIUM, HIGH and ULTRA preset.
+- **Rubble throws dust.** A piece that flies leaves a short dust trail, a
+  landing puffs dust in proportion to its speed and mass, and a collapse leaves
+  fine grit hanging in the air that sinks over a second or two.
+- **A new check.** `tools/rubble_test.gd` proves that one broken cell gives
+  several small pieces, each with a random rotation and a random scale, and
+  that the piece count stays under the hard cap.
+
 ## New in v0.14.0
 
 - **The city is four times bigger.** The old 64 m block stays in the north-west
@@ -30,7 +58,7 @@ Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
   fly over the roofs. The body has no collision while flying, so you can pass
   through walls. The HUD shows the fly controls.
 
-## The nine weapons in v0.14.0
+## The nine weapons in v0.15.0
 
 Every weapon now has its own damage shape, reach, speed and power. These are
 the numbers in the code (`scripts/weapon/weapon_system.gd`) and the result of
@@ -95,7 +123,7 @@ A full stack means several blasts adding up to the trauma cap. The shake fades
 in about 0.2 s (decay 7 per second). The old default at 25 could move the
 camera about 30 cm; the new one is 7 cm for a nuke.
 
-## What is in the game (v0.14.0)
+## What is in the game (v0.15.0)
 
 The materials, the grade and the good sounds are the same as v0.9.0, and the
 blast look is untouched. The city is now four blocks over 128 m and has fly
@@ -124,7 +152,15 @@ stands.
   the end. A building over the pit loses its ground and falls in.
 - **Real rubble physics.** Every piece is one rigid body with a convex shape
   made from its own cells, a mass from its material and volume, and its own
-  friction and bounce. Pieces hit each other, tip, roll and stack.
+  friction and bounce. Pieces hit each other, tip, roll and stack. The body
+  draws as a pile of small chunks, so a broken wall no longer falls in cubes.
+- **Material on every face.** Concrete, brick, wood, glass, metal and asphalt
+  each have their own texture, built in code at load and tiled over the faces.
+  A fresh break shows darker, dirtier stone.
+- **A blast builds in layers.** A one-frame white flash, a fireball that cools
+  white to orange to grey, a rising smoke bank with a plume on the big charges,
+  a dust ring along the ground and sparks. A landing piece puffs dust by its
+  speed and mass, and a collapse leaves a fine haze that settles.
 - **Cracks stay after a hit.** A blast or a cut leaves a cracked rim. The rim
   looks darker, a second blast or hammer hit on the same spot bites deeper,
   and badly cracked concrete or wood carries less span. RESET MAP clears every
@@ -173,6 +209,8 @@ stands.
   collider tile that took more than 3 ms backs off for ten frames. One
   particle build can still take longer than a frame, so the smoke test allows
   20 ms. The nuke damage still arrives in 17 small batches over about 1.5 s.
+  The new pieces are written under the same budget, and drop to two a cell
+  when the world already holds more than 140 live bodies.
 
 Still here from v0.7.1: the fixed self-updater, RESET MAP, the city, the
 props, fire that spreads through wood and the gas barrels that fly and blow.
@@ -209,7 +247,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.14.0
+python tools/publish.py 0.15.0
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the
@@ -219,6 +257,7 @@ Headless checks:
 
 ```bash
 godot --headless --path . --script res://tools/smoke_test.gd
+godot --headless --path . --script res://tools/rubble_test.gd
 godot --headless --path . --script res://tools/destruction_test.gd
 godot --headless --path . --script res://tools/collapse_test.gd
 godot --headless --path . --script res://tools/stress_test.gd
@@ -331,3 +370,28 @@ frame at the end of the fall; the nuke and tanker are better. The worst frame
 moves a lot between runs on this shared VM. Read p95 and mean as the cost and
 the worst frame as a warning. The nuke packs 24 cells into each piece instead
 of 12, which cut its body count and its p95 from 51 to 28 ms.
+
+### The v0.15.0 look and the frame
+
+The same two benches, with the new look and with it switched off (one block per
+cell, no trails and no landing dust), on the same headless VM. The worst frame
+moves a lot between runs, so both ends of the runs are shown.
+
+| Check | New look | Old look |
+| --- | --- | --- |
+| 12 m blast, worst frame / p95 | 48.3 to 49.4 ms / 9.1 to 16.7 ms | 49.3 ms / 11.7 ms |
+| 12 m blast, mean frame | 7.3 to 8.4 ms | 7.7 ms |
+| Nuke, worst frame / p95 | 39.4 to 49.9 ms / 27.7 to 39.6 ms | 46.2 to 49.1 ms / 33.3 to 35.7 ms |
+| Nuke, mean frame | 9.6 to 17.7 ms | 12.5 to 13.7 ms |
+| Rubble spawn pass, worst | 2.2 to 9.7 ms (2 to 3 ms in most runs) | 1.9 ms |
+| Textures, one time at load | 198 ms | 0 ms |
+
+The single worst frame straddles 40 ms: it ran from 39 to 50 ms across runs,
+with and without the new look. It is the carve of the first frame and the
+physics of 260 live convex bodies, and this shared VM sometimes stops the
+thread mid-frame. Read the p95 and the mean as the cost: the p95 on the nuke
+ran 28 to 40 ms and on the 12 m blast 9 to 17 ms, and the new look moves it by
+a few milliseconds at most. The spawn pass, which is what the pieces add,
+stays at 2 to 3 ms in most runs; a piece transform costs 1.1 us and the 96
+MultiMesh writes of one body measured 0.01 ms, so the rest of that spike is
+the shared VM, not the pieces.

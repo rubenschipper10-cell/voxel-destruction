@@ -18,7 +18,14 @@ static var _cube_material: ShaderMaterial
 
 var chunk_index := Vector2i.ZERO
 var cells := PackedByteArray()
+## 1 when the cell sits next to a break made after the map was built. The
+## shader darkens those faces, so a new hole shows raw stone instead of the
+## same clean surface as the outside of the wall.
+var raw := PackedByteArray()
 var _initial := PackedByteArray()
+## Cells waiting for their raw colour. A nuke can expose thousands at once, so
+## the write is spread over frames like the collision tiles.
+var _raw_queue := PackedInt32Array()
 
 var _mm: MultiMesh
 var _mmi: MultiMeshInstance3D
@@ -36,6 +43,8 @@ func setup(index: Vector2i, cell_data: PackedByteArray) -> void:
 	chunk_index = index
 	cells = cell_data
 	_initial = cell_data.duplicate()
+	raw.resize(cell_data.size())
+	raw.fill(0)
 	name = "Chunk_%d_%d" % [index.x, index.y]
 	position = Vector3(index.x * SIZE.x * CELL, 0.0, index.y * SIZE.z * CELL)
 	_build_visuals()
@@ -67,9 +76,11 @@ func clear_global_cell(gx: int, gy: int, gz: int) -> int:
 	if mat == 0:
 		return 0
 	cells[ci] = 0
+	raw[ci] = 0
 	var inst := _cell_to_inst[ci]
 	if inst >= 0:
 		_remove_instance(inst, ci)
+	_mark_raw_neighbours(lx, gy, lz)
 	_mark_tile_dirty(lx, gy, lz)
 	return mat
 
@@ -87,7 +98,7 @@ func tint_global_cell(gx: int, gy: int, gz: int, color: Color) -> void:
 	var ci := cell_index(lx, gy, lz)
 	var inst := _cell_to_inst[ci]
 	if inst >= 0 and inst < _visible:
-		_mm.set_instance_color(inst, color)
+		_mm.set_instance_color(inst, Color(color.r, color.g, color.b, VoxelMaterials.alpha_of(cells[ci], raw[ci] != 0)))
 
 
 # --- visuals -----------------------------------------------------------------
@@ -99,6 +110,7 @@ func _build_visuals() -> void:
 	if _cube_material == null:
 		_cube_material = ShaderMaterial.new()
 		_cube_material.shader = SHADER
+		_cube_material.set_shader_parameter("mat_tex", VoxelTextures.layers())
 
 	var capacity := 0
 	for i in cells.size():
@@ -144,7 +156,7 @@ func _build_visuals() -> void:
 func _write_instance(inst: int, ci: int, x: int, y: int, z: int, mat: int) -> void:
 	var b := Basis.IDENTITY
 	_mm.set_instance_transform(inst, Transform3D(b, Vector3((x + 0.5) * CELL, (y + 0.5) * CELL, (z + 0.5) * CELL)))
-	_mm.set_instance_color(inst, VoxelMaterials.instance_color(mat, ci))
+	_mm.set_instance_color(inst, VoxelMaterials.instance_color(mat, ci, raw[ci] != 0))
 	_mm.set_instance_custom_data(inst, VoxelMaterials.instance_params(mat))
 
 
@@ -176,6 +188,9 @@ func _remove_instance(inst: int, ci: int) -> void:
 ## still cheap and the scene is never reloaded.
 func restore_initial() -> void:
 	cells = _initial.duplicate()
+	raw.resize(cells.size())
+	raw.fill(0)
+	_raw_queue.clear()
 	_cell_to_inst.resize(cells.size())
 	_cell_to_inst.fill(-1)
 	var inst := 0
@@ -219,6 +234,51 @@ func _build_collision() -> void:
 		_rebuild_tile(i)
 
 
+## Marks the solid cells around a fresh hole, so their faces read as raw and
+## dirty. Only the flag is set here; the colour write is queued.
+func _mark_raw_neighbours(lx: int, ly: int, lz: int) -> void:
+	if lx > 0:
+		_mark_raw_cell(lx - 1, ly, lz)
+	if lx + 1 < SIZE.x:
+		_mark_raw_cell(lx + 1, ly, lz)
+	if ly > 0:
+		_mark_raw_cell(lx, ly - 1, lz)
+	if ly + 1 < SIZE.y:
+		_mark_raw_cell(lx, ly + 1, lz)
+	if lz > 0:
+		_mark_raw_cell(lx, ly, lz - 1)
+	if lz + 1 < SIZE.z:
+		_mark_raw_cell(lx, ly, lz + 1)
+
+
+func _mark_raw_cell(lx: int, ly: int, lz: int) -> void:
+	var ci := cell_index(lx, ly, lz)
+	if cells[ci] == 0 or raw[ci] != 0:
+		return
+	raw[ci] = 1
+	_raw_queue.append(ci)
+
+
+func _flush_raw() -> void:
+	if _raw_queue.is_empty():
+		return
+	var started := Time.get_ticks_usec()
+	var done := 0
+	while done < RAW_PER_FRAME and not _raw_queue.is_empty():
+		var last := _raw_queue.size() - 1
+		var ci := _raw_queue[last]
+		_raw_queue.remove_at(last)
+		done += 1
+		if cells[ci] == 0:
+			continue
+		var inst := _cell_to_inst[ci]
+		if inst < 0 or inst >= _visible:
+			continue
+		_mm.set_instance_color(inst, VoxelMaterials.instance_color(cells[ci], ci, true))
+		if Time.get_ticks_usec() - started > RAW_BUDGET_USEC:
+			break
+
+
 func _mark_tile_dirty(lx: int, ly: int, lz: int) -> void:
 	var tiles_x := _tile_count_x()
 	var per_band := tiles_x * (SIZE.z / TILE)
@@ -234,6 +294,10 @@ func _mark_tile_dirty(lx: int, ly: int, lz: int) -> void:
 ## gone. Now the colliders catch up with the picture in about a second.
 const FLUSH_BUDGET_USEC := 250
 const FLUSH_MAX_TILES := 1
+## Raw-break colours per frame. Each one is a single buffer write, so this is
+## cheap, but a nuke still exposes more cells than one frame should touch.
+const RAW_PER_FRAME := 220
+const RAW_BUDGET_USEC := 260
 ## A ragged crater tile can cost tens of milliseconds to merge into boxes. Do
 ## not build the next tile straight after one of those: the colliders catch up
 ## a little later, but the frame does not stutter again and again.
@@ -242,6 +306,7 @@ const FLUSH_SLOW_HOLD := 10
 var _flush_hold := 0
 
 func _process(_delta: float) -> void:
+	_flush_raw()
 	if _dirty_tiles.is_empty():
 		return
 	if _flush_hold > 0:

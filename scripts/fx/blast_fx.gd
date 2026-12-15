@@ -127,6 +127,8 @@ static func spawn(parent: Node, pos: Vector3, profile := "rocket") -> void:
 					_dust_ring(node, data)
 				_ground_glow(node, data, 0.55, 1.5)
 				_smoke(node, data)
+				if float(data["scale"]) >= 1.4:
+					_plume(node, data)
 				_sparks(node, data, profile)
 		)
 	_screen_and_shake(parent, pos, data, profile)
@@ -212,6 +214,73 @@ static func spawn_hotspot(parent: Node, pos: Vector3, radius: float, duration: f
 	root.get_tree().create_timer(duration + 0.2).timeout.connect(root.queue_free)
 
 
+## The dust a landing piece throws up, sized by how hard it hit. Light pieces
+## only scuff the ground: the strength comes from the speed and the mass.
+static func spawn_landing_dust(parent: Node, pos: Vector3, speed: float, mass: float) -> void:
+	if parent == null or not parent.is_inside_tree():
+		return
+	var weight := clampf(mass / 60.0, 0.25, 2.0)
+	var strength := clampf(speed / 10.0, 0.3, 1.6) * weight
+	_fill_on = false
+	var puff := make_puffs(clampi(int(3.0 + 6.0 * strength), 3, 14), 1.35, 0.55 + 0.65 * strength, false)
+	_fill_on = true
+	puff.name = "LandingDust"
+	puff.add_to_group("transient_fx")
+	var p := puff.process_material as ParticleProcessMaterial
+	p.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = 0.16 + 0.12 * strength
+	p.direction = Vector3.UP
+	p.spread = 85.0
+	p.initial_velocity_min = 0.5
+	p.initial_velocity_max = 1.2 + 1.7 * strength
+	p.gravity = Vector3(WIND.x * 0.35, 0.22, WIND.z * 0.35)
+	p.damping_min = 1.2 + strength
+	p.damping_max = 2.4 + strength * 1.4
+	p.scale_min = 0.5
+	p.scale_max = 1.2
+	p.color_ramp = _smoke_ramp(Color(0.60, 0.56, 0.50), 0.30 + 0.10 * strength, 0.9)
+	parent.add_child(puff)
+	puff.global_position = pos
+	puff.emitting = true
+	parent.get_tree().create_timer(1.9).timeout.connect(puff.queue_free)
+	stats["dust"] += 1
+
+
+## Fine grit that hangs in the air after a collapse and sinks over a second or
+## two. Wide, slow and faint, so a fall leaves a haze instead of a clean street.
+static func spawn_settle_dust(parent: Node, pos: Vector3, size: float) -> void:
+	if parent == null or not parent.is_inside_tree():
+		return
+	var grow := clampf(size, 0.5, 3.0)
+	_fill_on = false
+	var haze := make_puffs(clampi(int(8.0 + 8.0 * grow), 6, 30), 3.8, 2.2 + 1.2 * grow, false)
+	_fill_on = true
+	haze.name = "SettleDust"
+	haze.add_to_group("transient_fx")
+	var p := haze.process_material as ParticleProcessMaterial
+	p.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_RING
+	p.emission_ring_axis = Vector3.UP
+	p.emission_ring_radius = 1.5 * grow
+	p.emission_ring_inner_radius = 0.2
+	p.emission_ring_height = 0.9
+	p.direction = Vector3(0.0, 0.22, 0.0)
+	p.spread = 82.0
+	p.initial_velocity_min = 0.25
+	p.initial_velocity_max = 1.15
+	# A small downward pull: the haze settles instead of rising like smoke.
+	p.gravity = Vector3(WIND.x * 0.45, -0.16, WIND.z * 0.45)
+	p.damping_min = 0.55
+	p.damping_max = 1.45
+	p.scale_min = 0.8
+	p.scale_max = 1.8
+	p.color_ramp = _smoke_ramp(Color(0.62, 0.58, 0.52), 0.26, 0.92)
+	parent.add_child(haze)
+	haze.global_position = pos + Vector3(0.0, 0.35 + 0.25 * grow, 0.0)
+	haze.emitting = true
+	parent.get_tree().create_timer(4.3).timeout.connect(haze.queue_free)
+	stats["dust"] += 1
+
+
 ## A small puff, used for a muzzle and for a barrel that tips over.
 static func spawn_smoke(parent: Node, pos: Vector3, strength: float) -> void:
 	if parent == null or not parent.is_inside_tree():
@@ -265,6 +334,10 @@ static func _fireball(root: Node3D, data: Dictionary) -> void:
 	cool_heart.tween_property(heart_mat, "albedo_color", Color(1.0, 0.42, 0.10, 0.0), 0.22)
 	cool_heart.parallel().tween_property(heart_mat, "emission", Color(1.0, 0.30, 0.05), 0.22)
 	cool_heart.parallel().tween_property(heart_mat, "emission_energy_multiplier", 2.0, 0.22)
+
+	# One white card for nine frames: the very short flash the eye reads before
+	# the fireball has grown. It costs a single quad.
+	_flash_card(root, 1.3 + scale * 0.9)
 
 	var count := clampi(_scaled(int(16.0 + 14.0 * scale)), 14, 54)
 	var puff := clampf(0.55 + 0.42 * scale, 0.7, 2.0)
@@ -637,6 +710,75 @@ static func _smoke(root: Node3D, data: Dictionary) -> void:
 		tree.create_timer(11.2).timeout.connect(outer.queue_free)
 
 
+## A narrow column of smoke that keeps rising out of the fireball, growing and
+## drifting with the wind. Only the big blasts get it, so the puff budget holds.
+static func _plume(root: Node3D, data: Dictionary) -> void:
+	var scale := float(data["scale"])
+	var tint: Color = data["smoke_tint"]
+	var plume := make_puffs(clampi(_scaled(int(6.0 + 3.0 * scale)), 4, 14), 7.2,
+		minf(1.7 + 0.7 * scale, 3.8), false)
+	plume.name = "SmokePlume"
+	var p := plume.process_material as ParticleProcessMaterial
+	p.emission_sphere_radius = 0.45 * scale
+	# A tight cone, not a ball: the pieces climb instead of spreading flat.
+	p.direction = Vector3.UP
+	p.spread = 18.0
+	p.initial_velocity_min = 2.6 + 1.4 * scale
+	p.initial_velocity_max = 5.0 + 2.2 * scale
+	p.gravity = Vector3(WIND.x * 1.15, 0.85, WIND.z * 1.15)
+	p.damping_min = 0.35
+	p.damping_max = 1.1
+	p.scale_min = 0.55
+	p.scale_max = 1.05
+	p.turbulence_enabled = true
+	p.turbulence_noise_strength = 1.4
+	p.turbulence_noise_scale = 3.6
+	p.turbulence_noise_speed = Vector3.ONE * 0.22
+	p.color_ramp = _smoke_ramp(tint.darkened(0.10), 0.55, 0.55)
+	root.add_child(plume)
+	plume.position = Vector3(0.0, 1.2 + 0.35 * scale, 0.0)
+	plume.emitting = true
+	var tree := root.get_tree()
+	if tree != null:
+		tree.create_timer(8.4).timeout.connect(plume.queue_free)
+
+
+## One additive card, there for about two frames. The blast needs a hard white
+## hit before the fire and the smoke arrive, or the eye reads only a warm ball.
+static func _flash_card(root: Node3D, size: float) -> void:
+	var quad := QuadMesh.new()
+	quad.size = Vector2(2.0, 2.0)
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.billboard_keep_scale = true
+	mat.albedo_texture = _soft_dot()
+	mat.albedo_color = Color(1.0, 0.97, 0.90, 0.85)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.95, 0.86)
+	mat.emission_energy_multiplier = 5.0
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.disable_receive_shadows = true
+	var mesh := MeshInstance3D.new()
+	mesh.name = "FlashCard"
+	mesh.mesh = quad
+	mesh.material_override = mat
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mesh)
+	mesh.position = Vector3(0.0, 0.45, 0.0)
+	mesh.scale = Vector3.ONE * size * 0.35
+	var grow := mesh.create_tween()
+	grow.tween_property(mesh, "scale", Vector3.ONE * size, 0.09) \
+		.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	var fade := mesh.create_tween()
+	fade.tween_property(mat, "albedo_color:a", 0.0, 0.11)
+	var tree := root.get_tree()
+	if tree != null:
+		tree.create_timer(0.14).timeout.connect(mesh.queue_free)
+
+
 static func _smoke_ramp(tint: Color, peak: float, warm: float) -> Texture2D:
 	var gradient := Gradient.new()
 	gradient.offsets = PackedFloat32Array([0.0, 0.10, 0.34, 0.68, 0.88, 1.0])
@@ -841,16 +983,20 @@ static func _noise_texture() -> Texture2D:
 	return _noise_tex
 
 
+## The heat of the fireball over its life: a white flash, then orange, then a
+## dark brown, then grey smoke. The last third is what makes a blast cool down
+## instead of just switching off.
 static func _fire_ramp(hot: Color, deep: Color) -> Texture2D:
 	var gradient := Gradient.new()
-	gradient.offsets = PackedFloat32Array([0.0, 0.10, 0.30, 0.58, 0.82, 1.0])
+	gradient.offsets = PackedFloat32Array([0.0, 0.07, 0.24, 0.48, 0.68, 0.86, 1.0])
 	gradient.colors = PackedColorArray([
-		Color(1.0, 0.98, 0.92, 0.0),
-		Color(1.0, 0.97, 0.85, 1.0),
-		Color(1.0, 0.88, 0.45, 1.0),
-		Color(hot.r, hot.g * 0.72, hot.b * 0.35, 0.92),
-		Color(deep.r, deep.g * 0.55, deep.b, 0.55),
-		Color(0.10, 0.02, 0.0, 0.0),
+		Color(1.0, 0.99, 0.95, 0.0),
+		Color(1.0, 0.98, 0.90, 1.0),
+		Color(1.0, 0.90, 0.55, 1.0),
+		Color(hot.r, hot.g * 0.80, hot.b * 0.45, 0.95),
+		Color(deep.r * 1.25, deep.g * 0.85, deep.b * 0.70, 0.72),
+		Color(0.30, 0.27, 0.24, 0.34),
+		Color(0.22, 0.20, 0.19, 0.0),
 	])
 	return _ramp_texture(gradient)
 

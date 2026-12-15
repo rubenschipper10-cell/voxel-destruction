@@ -51,15 +51,24 @@ static func color_of(id: int) -> Color:
 	return COLORS[id]
 
 
-static func instance_color(id: int, cell_index: int) -> Color:
+## The colour of one voxel instance. The alpha is not used for the picture: it
+## carries the material id in the low bits and the fresh-break flag in bit 3.
+## 16 steps fit exactly in an 8 bit colour, so the round trip is exact.
+static func instance_color(id: int, cell_index: int, raw := false) -> Color:
 	var base: Color = COLORS[id]
 	var h := float((cell_index * 7919 + id * 131) % 1000) / 1000.0
 	var shade := 0.92 + h * 0.16
-	return Color(base.r * shade, base.g * shade, base.b * shade)
+	return Color(base.r * shade, base.g * shade, base.b * shade, alpha_of(id, raw))
+
+
+## The alpha code the voxel shader reads: material id plus the raw-break bit.
+static func alpha_of(id: int, raw := false) -> float:
+	return (float(id) + (8.0 if raw else 0.0)) / 16.0
 
 
 static func instance_params(id: int) -> Color:
 	return Color(ROUGHNESS[id], METALLIC[id], WETNESS[id], EMISSION[id])
+
 
 
 static func resistance(id: int) -> float:

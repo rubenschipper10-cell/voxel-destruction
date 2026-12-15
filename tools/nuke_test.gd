@@ -80,7 +80,7 @@ func _run() -> void:
 		call_ms, _worst * 1000.0, _frame_of_worst, p50 * 1000.0, p90 * 1000.0, p95 * 1000.0, mean * 1000.0, _deltas.size(),
 		_worst_process * 1000.0, _worst_physics * 1000.0,
 	])
-	print("NUKE2: cells=%d fell=%d debris_live=%d spawned=%d debris_script=%.2fms stages=%d worst_stage=%.2fms carve=%.2fms collapse_worst=%.2fms tile_rebuild=%.2fms support=%.2fms" % [
+	print("NUKE2: cells=%d fell=%d debris_live=%d spawned=%d debris_script=%.2fms stages=%d worst_stage=%.2fms carve=%.2fms collapse_worst=%.2fms tile_rebuild=%.2fms support=%.2fms op=%s spawn=%.2fms impact=%.2fms" % [
 		_world.destroyed_total - cells_before, _world.collapsed_total - dropped_before,
 		int(_debris.call("live_count")), int(_debris.call("spawned_count")),
 		float(_debris.call("worst_ms")),
@@ -90,5 +90,8 @@ func _run() -> void:
 		float(collapse.call("worst_frame_ms")),
 		float(VoxelChunk.max_rebuild_usec) / 1000.0,
 		float(_world.last_support_usec) / 1000.0,
+		str(_debris.call("worst_op")),
+		float(_debris.call("worst_spawn_ms")),
+		float(_debris.call("worst_impact_ms")),
 	])
 	quit(0)

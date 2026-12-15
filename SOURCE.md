@@ -1,6 +1,6 @@
 # Source
 
-Voxel Destruction v0.14.0, made with Godot 4.8-stable.
+Voxel Destruction v0.15.0, made with Godot 4.8-stable.
 
 The project source is in this repo as loose files: `project.godot`, `scenes/`,
 `scripts/`, `shaders/`, `audio/`, `tools/` and the docs.
@@ -11,7 +11,8 @@ Headless checks:
 ```
 godot --headless --path . --import
 godot --headless --path . --script res://tools/smoke_test.gd
+godot --headless --path . --script res://tools/rubble_test.gd
 ```
 
-Publish a new version: `python tools/publish.py 0.14.0` (it asks for a GitHub
+Publish a new version: `python tools/publish.py 0.15.0` (it asks for a GitHub
 token when `GH_TOKEN` is not set).

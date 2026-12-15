@@ -86,6 +86,7 @@ func _staged_step() -> void:
 	Sfx.play("collapse", _staged_centre, 3.0, 0.9)
 	_shake(0.45, _staged_centre)
 	BlastFX.spawn_dust_cloud(get_tree().current_scene, _staged_centre, 1.6)
+	BlastFX.spawn_settle_dust(get_tree().current_scene, _staged_centre, 1.5)
 
 
 func _on_region_destroyed(box: AABB) -> void:
@@ -173,6 +174,8 @@ func _release(item: Dictionary) -> void:
 	if count >= 45 and _dust_cooldown <= 0.0:
 		_dust_cooldown = 0.35
 		BlastFX.spawn_dust_cloud(get_tree().current_scene, center, 0.7 + float(count) * 0.004)
+		# Fine grit that hangs after the fall and sinks over a second or two.
+		BlastFX.spawn_settle_dust(get_tree().current_scene, center, 0.6 + float(count) * 0.006)
 	# Find the rest of the structure above the new hole in this same frame.
 	# Grow from the part that actually fell, not from the old box: re-growing
 	# the old box scans the same wall again and again, and one release can then

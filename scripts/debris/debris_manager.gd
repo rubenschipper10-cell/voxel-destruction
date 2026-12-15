@@ -11,6 +11,17 @@ const CELL := 0.5
 const MAX_BODIES := 260
 const PREWARM := 96
 const MAX_CELLS := ChunkGrouping.MAX_CELLS
+## A broken cell is no longer one block. Each cell turns into several small
+## chunks, and the whole body stops at MAX_PIECES, so a big collapse cannot
+## blow up the instance count. The physics body is still one convex hull made
+## of the whole cells, so the rubble cost does not change.
+const PIECES_PER_CELL := 4
+const MAX_PIECES := 96
+## Above this many live bodies the pieces drop to half. A nuke keeps all 260
+## bodies alive at once, and that is the one time the extra pieces would show
+## up in the frame. The look at close range is unchanged.
+const PIECE_LOD_BODIES := 140
+const HEAP_PER_CELL := 2
 const SPAWN_PER_FRAME := 10
 const SPAWN_BUDGET_USEC := 1200
 const FRAME_BUDGET_USEC := 700
@@ -64,7 +75,7 @@ var _free: Array[RigidBody3D] = []
 var _pending: Array[Dictionary] = []
 var _cursor := 0
 var _rng := RandomNumberGenerator.new()
-var _cube: BoxMesh
+var _piece: ArrayMesh
 var _materials: Array[StandardMaterial3D] = []
 var _phys: Array[PhysicsMaterial] = []
 var _glow_material: StandardMaterial3D
@@ -84,6 +95,10 @@ var _heap_cells := 0
 var _heap_shapes: Array[CollisionShape3D] = []
 var _heap_merged := 0
 
+## The piece transforms of the body spawned most recently. Only filled when a
+## test asks for it, because a MultiMesh cannot be read back headless.
+var record_pieces := false
+var _last_pieces: Array[Transform3D] = []
 var _spawned_total := 0
 var _split_total := 0
 var _settled_total := 0
@@ -105,6 +120,8 @@ var _grit := 0
 var _world_hits := 0
 var _last_world_hit := -10000
 var _worst_usec := 0
+## Worst time the spawn pass spent building bodies and their small pieces.
+var _worst_spawn_usec := 0
 var _slow_reported := false
 var _op := "check"
 var _worst_op := "check"
@@ -117,8 +134,7 @@ var _merge_queue: Array[RigidBody3D] = []
 func _ready() -> void:
 	add_to_group("debris_manager")
 	_rng.randomize()
-	_cube = BoxMesh.new()
-	_cube.size = Vector3.ONE * CELL * 0.98
+	_piece = _make_piece_mesh()
 
 	for id in range(1, VoxelMaterials.COUNT):
 		var mat := StandardMaterial3D.new()
@@ -127,6 +143,7 @@ func _ready() -> void:
 		mat.roughness = VoxelMaterials.ROUGHNESS[id]
 		mat.metallic = VoxelMaterials.METALLIC[id]
 		mat.uv1_triplanar = true
+		mat.albedo_texture = VoxelTextures.flat(id)
 		_materials.append(mat)
 
 		var phys := PhysicsMaterial.new()
@@ -188,6 +205,7 @@ func _process(_delta: float) -> void:
 		if only_merge > _worst_usec:
 			_worst_usec = only_merge
 		return
+	var spawn_start := Time.get_ticks_usec()
 	var made := 0
 	_op = "spawn"
 	while not _pending.is_empty() and made < SPAWN_PER_FRAME:
@@ -204,6 +222,7 @@ func _process(_delta: float) -> void:
 			if item.has("kick"):
 				body.apply_central_impulse(item["kick"] * body.mass)
 		made += 1
+	_worst_spawn_usec = maxi(_worst_spawn_usec, Time.get_ticks_usec() - spawn_start)
 	var used := Time.get_ticks_usec() - started
 	if used > _worst_usec:
 		_worst_usec = used
@@ -363,6 +382,8 @@ func _spawn_group(group: Dictionary, basis: Basis, pos: Vector3, push: float, or
 	var total := mini(cells.size(), MAX_CELLS)
 	var mm: MultiMesh = mesh.multimesh
 	mm.visible_instance_count = 0
+	# The collider still follows the whole cells. The small chunks are only the
+	# picture, so the physics shape, the mass and the cost stay as they were.
 	var pts := PackedVector3Array()
 	pts.resize(total * 8)
 	var pi := 0
@@ -377,10 +398,26 @@ func _spawn_group(group: Dictionary, basis: Basis, pos: Vector3, push: float, or
 				hx if (corner & 4) != 0 else -hx
 			)
 			pi += 1
-		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, offset))
-		mm.set_instance_color(i, VoxelMaterials.instance_color(mat, int(abs(cell.x * 31 + cell.y * 977 + cell.z * 13007))))
-	mm.visible_instance_count = total
-	mm.custom_aabb = AABB(-size * 0.5 - Vector3.ONE * 0.25, size + Vector3.ONE * 0.5)
+	var per_cell := _pieces_per_cell(total)
+	var pieces: Array[Transform3D] = []
+	var record := record_pieces
+	var idx := 0
+	for i in total:
+		var cell: Vector3i = cells[i]
+		var centre := Vector3(cell) * CELL + Vector3.ONE * (CELL * 0.5) - geom_center
+		for k in per_cell:
+			if idx >= MAX_PIECES:
+				break
+			var piece := _piece_in(centre, Basis.IDENTITY, mat)
+			mm.set_instance_transform(idx, piece)
+			mm.set_instance_color(idx, _piece_color(mat, idx * 131 + cell.x * 31 + cell.y * 977 + cell.z * 13007))
+			if record:
+				pieces.append(piece)
+			idx += 1
+	mm.visible_instance_count = idx
+	if record:
+		_last_pieces = pieces
+	mm.custom_aabb = AABB(-size * 0.5 - Vector3.ONE * 0.3, size + Vector3.ONE * 0.6)
 	mesh.material_override = _material_for(mat)
 	shape.points = pts
 
@@ -443,7 +480,10 @@ func _spawn_group(group: Dictionary, basis: Basis, pos: Vector3, push: float, or
 		body.set_meta("hold_until", Time.get_ticks_msec() + int(hold * 1000.0))
 	if push > 0.0:
 		_add_hot_glow(body, size, cells.size())
-	if push > 0.0 and total >= 8 and _spawned_total % 3 == 0:
+	# A trail on the big pieces only: a particle system per body is not free,
+	# and the dust that matters is the one on the pieces the eye follows. A
+	# collapsing slab gets one too, because that is what the eye follows next.
+	if total >= 8 and _spawned_total % 3 == 0:
 		FXUtil.trail(body, VoxelMaterials.color_of(mat))
 	_spawned_total += 1
 	return body
@@ -533,8 +573,8 @@ func _make_body() -> RigidBody3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
-	mm.mesh = _cube
-	mm.instance_count = MAX_CELLS
+	mm.mesh = _piece
+	mm.instance_count = MAX_PIECES
 	mm.visible_instance_count = 0
 	mm.custom_aabb = AABB(Vector3.ONE * -6.0, Vector3.ONE * 12.0)
 	var mesh := MultiMeshInstance3D.new()
@@ -569,6 +609,132 @@ func _make_body() -> RigidBody3D:
 
 func _material_for(material_id: int) -> StandardMaterial3D:
 	return _materials[clampi(material_id - 1, 0, _materials.size() - 1)]
+
+
+# --- small pieces ------------------------------------------------------------
+
+## Pieces per cell, under the body cap. A 28 cell slab gets three pieces a
+## cell; a single loose cell gets four. Never more than MAX_PIECES in total.
+func _pieces_per_cell(cells: int) -> int:
+	if cells <= 0:
+		return 0
+	var per := clampi(MAX_PIECES / cells, 1, PIECES_PER_CELL)
+	if _live > PIECE_LOD_BODIES:
+		per = maxi(2, per / 2)
+	return per
+
+
+## One irregular chunk of about 1 m, used by every piece. Six faces, each made
+## of four triangles around a pushed in centre, and jittered corners: enough to
+## catch the light like a broken rock and never read as a cube.
+func _make_piece_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var h := 0.5
+	var corners: Array[Vector3] = []
+	for c in 8:
+		corners.append(Vector3(
+			h if (c & 1) != 0 else -h,
+			h if (c & 2) != 0 else -h,
+			h if (c & 4) != 0 else -h
+		) + Vector3(
+			_rng.randf_range(-0.06, 0.06),
+			_rng.randf_range(-0.06, 0.06),
+			_rng.randf_range(-0.06, 0.06)
+		))
+	# Counter-clockwise from outside, so the generated normals point out.
+	var faces := [
+		[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3],
+		[0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1],
+	]
+	for f in faces:
+		var a: Vector3 = corners[f[0]]
+		var b: Vector3 = corners[f[1]]
+		var c: Vector3 = corners[f[2]]
+		var d: Vector3 = corners[f[3]]
+		var mid := (a + b + c + d) * 0.25
+		var centre := mid - mid.normalized() * _rng.randf_range(0.02, 0.11)
+		for tri in [[a, b, centre], [b, c, centre], [c, d, centre], [d, a, centre]]:
+			var p0: Vector3 = tri[0]
+			var p1: Vector3 = tri[1]
+			var p2: Vector3 = tri[2]
+			var n := (p1 - p0).cross(p2 - p0).normalized()
+			for p in [p0, p1, p2]:
+				st.set_normal(n)
+				st.add_vertex(p)
+	return st.commit()
+
+
+## One piece inside a cell: a random turn, a random small scale, and a shape
+## that is never the same twice. The piece stays inside the cell's box, so the
+## convex collider still covers the picture. This runs once for every piece of
+## every body, so the calls are kept flat: a collapse must not pay for style.
+func _piece_in(origin: Vector3, frame: Basis, mat: int) -> Transform3D:
+	var axis := Vector3(_rng.randf() * 2.0 - 1.0, _rng.randf() * 2.0 - 1.0, _rng.randf() * 2.0 - 1.0)
+	if axis.length_squared() < 0.001:
+		axis = Vector3.UP
+	# 0 is a chunky chip, 1 a flat shard, 2 a long splinter. Glass comes off in
+	# shards and wood in splinters, so the pile reads as the material it was.
+	var style := 0
+	if mat == VoxelMaterials.GLASS:
+		style = 1
+	elif mat == VoxelMaterials.WOOD:
+		style = 2 if _rng.randf() < 0.65 else 0
+	else:
+		var pick := _rng.randf()
+		style = 0 if pick < 0.55 else (1 if pick < 0.80 else 2)
+	var s := CELL * (0.58 + _rng.randf() * 0.16)
+	var sx := s
+	var sy := s
+	var sz := s
+	if style == 1:
+		sx = s * 1.20
+		sy = s * (0.20 + _rng.randf() * 0.18)
+		sz = s * (0.70 + _rng.randf() * 0.40)
+	elif style == 2:
+		sx = s * (0.30 + _rng.randf() * 0.18)
+		sy = s * (0.95 + _rng.randf() * 0.30)
+		sz = s * (0.30 + _rng.randf() * 0.18)
+	# Turn first, then squash: one matrix multiply per piece.
+	var spin := Basis(axis.normalized(), _rng.randf() * TAU)
+	var basis := spin * Basis(Vector3(sx, 0.0, 0.0), Vector3(0.0, sy, 0.0), Vector3(0.0, 0.0, sz))
+	# The piece must stay inside its own cell box, or a settled chunk pokes
+	# through the collider and sinks into the road. Measure the turned box on
+	# each axis and put it in the room that is left.
+	var hx := sx * 0.5
+	var hy := sy * 0.5
+	var hz := sz * 0.5
+	var ext := Vector3(
+		absf(spin.x.x) * hx + absf(spin.y.x) * hy + absf(spin.z.x) * hz,
+		absf(spin.x.y) * hx + absf(spin.y.y) * hy + absf(spin.z.y) * hz,
+		absf(spin.x.z) * hx + absf(spin.y.z) * hy + absf(spin.z.z) * hz
+	)
+	var room := Vector3(
+		maxf(0.0, CELL * 0.5 - ext.x),
+		maxf(0.0, CELL * 0.5 - ext.y),
+		maxf(0.0, CELL * 0.5 - ext.z)
+	)
+	var offset := Vector3(_rng.randf() * 2.0 - 1.0, _rng.randf() * 2.0 - 1.0, _rng.randf() * 2.0 - 1.0) * room
+	return Transform3D(frame * basis, origin + frame * offset)
+
+
+## The piece colour with a solid alpha. The alpha channel of the voxel cells
+## holds the material code; the rubble material is opaque, so keep it at 1.
+func _piece_color(mat: int, h: int) -> Color:
+	var c := VoxelMaterials.instance_color(mat, h)
+	c.a = 1.0
+	return c
+
+
+## The hard cap on drawn pieces for one body.
+func max_pieces() -> int:
+	return MAX_PIECES
+
+
+## Test hook: the pieces of the last spawned body, with their own rotation and
+## scale. The transforms are the ones written into the MultiMesh.
+func body_pieces() -> Array[Transform3D]:
+	return _last_pieces.duplicate()
 
 
 # --- per-body check ----------------------------------------------------------
@@ -713,24 +879,22 @@ func _impact(body: RigidBody3D, speed: float) -> void:
 	if speed > 6.0 and body.mass > 20.0:
 		var amt := clampf(0.08 + speed * 0.012, 0.08, 0.30) * clampf(sqrt(body.mass / 60.0), 0.5, 1.5)
 		_shake(amt, pos)
-	# Effects are capped per frame: the debris loop must never spend its
-	# budget on two dust puffs in the same tick.
-	# One landing effect a frame at most. A pile that lands together must not
-	# build a dozen particle systems in one physics step.
-	# If the frame is already slow, skip the cosmetic build: a collapse must not
-	# pay for new particle systems while it is the reason the frame is slow.
-	if Engine.get_frames_per_second() >= 50.0 and _fx_this_frame < 1:
+	# One landing effect a frame at most: a pile that lands together must not
+	# build a dozen particle systems in one physics step. Skip the cosmetic
+	# build while the frame is already slow, so a collapse never pays for new
+	# systems while it is the reason the frame is slow.
+	if Engine.get_frames_per_second() >= 45.0 and _fx_this_frame < 1:
 		if mat == VoxelMaterials.METAL and speed > 5.5:
 			_fx_this_frame += 1
 			FXUtil.sparks(get_tree().current_scene, pos, Vector3.UP, 6 + int(minf(speed, 10.0)), Color(1.0, 0.86, 0.50))
-		elif speed > 6.5 and body.mass > 18.0:
+		elif speed > 6.0 and body.mass > 12.0:
 			_fx_this_frame += 1
 			_dust_puffs += 1
-			BlastFX.spawn_smoke(get_tree().current_scene, pos, clampf(0.35 + speed * 0.045, 0.35, 0.9))
-		elif speed > 5.0 and _grit < GRIT_BUDGET:
+			BlastFX.spawn_landing_dust(get_tree().current_scene, pos, speed, body.mass)
+		elif speed > 4.2 and _grit < GRIT_BUDGET:
 			_fx_this_frame += 1
 			_grit += 1
-			FXUtil.grit(get_tree().current_scene, pos, 3 + int(minf(speed, 9.0)))
+			FXUtil.grit(get_tree().current_scene, pos, 2 + int(minf(speed, 9.0)), VoxelMaterials.color_of(mat))
 	_knock_cells(body, speed)
 	_worst_impact_usec = maxi(_worst_impact_usec, Time.get_ticks_usec() - impact_start)
 
@@ -838,12 +1002,13 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
 	var mm: MultiMesh = _smooth_mm if smooth else _rough_mm
 	var mmi: MultiMeshInstance3D = _smooth_mmi if smooth else _rough_mmi
 	var base := _smooth_used if smooth else _rough_used
-	if base + cells.size() > HEAP_CELL_CAP:
+	var need := cells.size() * HEAP_PER_CELL
+	if base + need > HEAP_CELL_CAP * HEAP_PER_CELL:
 		return false
-	# A 5000-slot buffer makes every instance write slow. The heap grows by
+	# A 10000-slot buffer makes every instance write slow. The heap grows by
 	# doubling, so a normal fight writes into a small buffer.
-	if base + cells.size() > mm.instance_count:
-		mm.instance_count = mini(HEAP_CELL_CAP, maxi(mm.instance_count * 2, base + cells.size()))
+	if base + need > mm.instance_count:
+		mm.instance_count = mini(HEAP_CELL_CAP * HEAP_PER_CELL, maxi(mm.instance_count * 2, base + need))
 	# One coarse box per piece makes the heap solid without the cost of a
 	# per-cell collider.
 	var xf := body.global_transform
@@ -852,9 +1017,13 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
 	var idx := base
 	for cell in cells:
 		var offset: Vector3 = Vector3(cell) * CELL + Vector3.ONE * (CELL * 0.5) - center
-		mm.set_instance_transform(idx, Transform3D(Basis.IDENTITY, to_local * (xf * offset)))
-		mm.set_instance_color(idx, VoxelMaterials.instance_color(mat, int(abs(cell.x * 31 + cell.y * 977 + cell.z * 13007))))
-		idx += 1
+		var cell_xf: Transform3D = xf * Transform3D(Basis.IDENTITY, offset)
+		for k in HEAP_PER_CELL:
+			if idx >= mm.instance_count:
+				break
+			mm.set_instance_transform(idx, to_local * _piece_in(cell_xf.origin, cell_xf.basis, mat))
+			mm.set_instance_color(idx, _piece_color(mat, idx * 131 + cell.x * 31 + cell.y * 977 + cell.z * 13007))
+			idx += 1
 	mm.visible_instance_count = idx
 	if smooth:
 		_smooth_used = idx
@@ -914,11 +1083,15 @@ func _build_heap() -> void:
 	rough.vertex_color_use_as_albedo = true
 	rough.roughness = 0.88
 	rough.metallic = 0.0
+	rough.uv1_triplanar = true
+	rough.albedo_texture = VoxelTextures.flat(VoxelMaterials.CONCRETE)
 	var smooth := StandardMaterial3D.new()
 	smooth.albedo_color = Color(1.0, 1.0, 1.0)
 	smooth.vertex_color_use_as_albedo = true
 	smooth.roughness = 0.32
 	smooth.metallic = 0.65
+	smooth.uv1_triplanar = true
+	smooth.albedo_texture = VoxelTextures.flat(VoxelMaterials.METAL)
 
 	_rough_mm = _heap_multimesh()
 	_smooth_mm = _heap_multimesh()
@@ -930,7 +1103,7 @@ func _heap_multimesh() -> MultiMesh:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
-	mm.mesh = _cube
+	mm.mesh = _piece
 	mm.instance_count = 512
 	mm.visible_instance_count = 0
 	mm.custom_aabb = AABB(Vector3(-8.0, -4.0, -8.0), Vector3(150.0, 40.0, 150.0))
@@ -1264,9 +1437,14 @@ func worst_ms() -> float:
 	return float(_worst_usec) / 1000.0
 
 
+func worst_spawn_ms() -> float:
+	return float(_worst_spawn_usec) / 1000.0
+
+
 func worst_op() -> String:
 	return _worst_op
 
 
 func reset_stats() -> void:
 	_worst_usec = 0
+	_worst_spawn_usec = 0

@@ -51,8 +51,9 @@ func _run() -> void:
 	for d in _deltas:
 		total += d
 	var mean := total / float(maxi(1, _deltas.size()))
-	print("BLAST_BENCH: cells=%d carve_ms=%.2f worst_frame=%.2fms p95=%.2fms mean=%.2fms frames=%d live=%d spawned=%d" % [
+	print("BLAST_BENCH: cells=%d carve_ms=%.2f worst_frame=%.2fms p95=%.2fms mean=%.2fms frames=%d live=%d spawned=%d spawn=%.2fms" % [
 		int(result["count"]), carve, _worst * 1000.0, p95 * 1000.0, mean * 1000.0,
 		_deltas.size(), int(debris.call("live_count")), int(debris.call("spawned_count")),
+		float(debris.call("worst_spawn_ms")),
 	])
 	quit(0)
