@@ -67,6 +67,7 @@ jobs:
         run: |
           set -e
           "$GODOT" --headless --path . --import
+          "$GODOT" --headless --path . --script res://tools/rubble_test.gd
           "$GODOT" --headless --path . --script res://tools/destruction_test.gd
           "$GODOT" --headless --path . --script res://tools/collapse_test.gd
           "$GODOT" --headless --path . --script res://tools/smoke_test.gd

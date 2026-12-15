@@ -1,3 +1,4 @@
+# Re-trigger: .github/workflows/publish.yml on main already matches the source archive.
 name: Publish 0.15.0
 
 on:
