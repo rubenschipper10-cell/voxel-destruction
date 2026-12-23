@@ -76,6 +76,7 @@ func _explode(pos: Vector3, normal := Vector3.UP, collider: Object = null) -> vo
 	if _dead:
 		return
 	_dead = true
+	FrameProfiler.enter("weapon")
 	var tree := get_tree()
 	var world := tree.get_first_node_in_group("voxel_world") as VoxelWorld
 	var result := {"count": 0}
@@ -84,8 +85,17 @@ func _explode(pos: Vector3, normal := Vector3.UP, collider: Object = null) -> vo
 	var pierced := false
 	var scene := tree.current_scene
 	var inward := velocity.normalized() if velocity.length_squared() > 0.001 else -normal
+	# The visible face that was hit. A piercing rocket moves the carve point
+	# behind this face; the FX needs both points so shockwave and dust stay on
+	# the face and the road instead of sitting inside the wall.
+	var surface_pos := pos
 	if world != null:
-		hit_mat = world.cell_material_at(pos)
+		# Sample just inside the face so a hit point on the surface still names
+		# the material that broke, not the air in front of it.
+		var into := -normal.normalized() * 0.06 if normal.length_squared() > 0.25 else Vector3.ZERO
+		hit_mat = world.cell_material_at(pos + into)
+		if hit_mat <= 0:
+			hit_mat = world.cell_material_at(pos)
 		# The rocket punches a narrow hole in the face first, then the blast
 		# sits behind that face, so the far side of a wall breaks outward.
 		if pierce_depth > 0.0 and collider is VoxelWorld and normal.length_squared() > 0.5:
@@ -107,7 +117,7 @@ func _explode(pos: Vector3, normal := Vector3.UP, collider: Object = null) -> vo
 	if pierced and scene != null:
 		BlastFX.spawn_smoke(scene, pos - inward * 0.4, 0.5)
 
-	BlastFX.spawn(scene, pos, profile)
+	BlastFX.spawn(scene, pos, profile, normal, hit_mat, collider == null, surface_pos)
 	Sfx.play(sound, pos, sound_db, sound_pitch)
 	var mats: PackedByteArray = result.get("materials", PackedByteArray())
 	Sfx.for_materials(mats, pos)
@@ -119,6 +129,7 @@ func _explode(pos: Vector3, normal := Vector3.UP, collider: Object = null) -> vo
 	var fire := tree.get_first_node_in_group("fire_system")
 	if fire != null:
 		fire.call("ignite", pos, radius * 0.95)
+	FrameProfiler.leave()
 	queue_free()
 
 

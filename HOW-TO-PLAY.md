@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.15.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
+Version 0.16.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
 
 The city is four blocks on 128 m by 128 m. The old block is in the north-west;
 the new blocks are east and south.
@@ -104,6 +104,12 @@ Rubble breaks again when it lands hard. A piece that stops lies flat and stays
 put, so heaps stack. Concrete falls fast and thuds. Wood tumbles and slides.
 Glass breaks into many small shards. Wood burns and spreads fire. Gas barrels
 fly away and blow up.
+
+Each material gives way in its own way. Rebar holds broken concrete and brick
+for a moment before it drops. Thin wood snaps at the middle along the grain.
+A bent metal panel splits and hinges. Glass falls in one short batch, and the
+road rim cracks and drops after a short delay. Nearby gas barrels, cars, pipes
+and fires can set each other off in a short chain.
 
 ### The nine weapons
 

@@ -207,7 +207,7 @@ func _chamber() -> void:
 			_world.destroy_sphere(surface, 0.9)
 	var scene := get_tree().current_scene
 	if scene != null:
-		BlastFX.spawn(scene, surface + Vector3.UP * 0.2, "barrel")
+		BlastFX.spawn(scene, surface + Vector3.UP * 0.2, "barrel", Vector3.UP, -1, false)
 	Sfx.play("c4", surface, 5.0, 0.72)
 	_shake(0.50, 20.0)
 	get_tree().create_timer(2.0).timeout.connect(queue_free)

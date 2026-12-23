@@ -123,7 +123,8 @@ func _explode() -> void:
 	if debris != null:
 		debris.call("shockwave", pos, BLAST_RADIUS * 3.6, 15.0)
 	var scene := tree.current_scene
-	BlastFX.spawn(scene, pos, "grenade")
+	var gy := BlastFX.ground_height(scene, pos)
+	BlastFX.spawn(scene, pos, "grenade", Vector3.UP, -1, pos.y - gy > 0.9)
 	Sfx.play("barrel_blast", pos, 1.0, 1.35)
 	Sfx.for_materials(mats, pos)
 	FXUtil.sparks(scene, pos, Vector3.UP, 10)

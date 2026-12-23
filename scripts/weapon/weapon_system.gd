@@ -243,6 +243,19 @@ func ammo_of(index: int) -> int:
 	return _ammo[index]
 
 
+## True when fire() would really shoot now: no cooldown, no reload and ammo
+## in the magazine. Tests wait on this instead of guessing a delay.
+func ready_to_fire(index := -1) -> bool:
+	var i := active if index < 0 else index
+	if i < 0 or i >= _cooldowns.size():
+		return false
+	if _cooldowns[i] > 0.0 or _reload_t[i] > 0.0:
+		return false
+	if int(MAG[i]) > 0 and _ammo[i] <= 0:
+		return false
+	return true
+
+
 func keys() -> Array[String]:
 	var out: Array[String] = []
 	for entry in WEAPONS:
@@ -280,7 +293,10 @@ func _fire_hammer() -> void:
 	if collider != null and collider.has_method("prop_hit"):
 		collider.call("prop_hit", point, forward, 1.0)
 		Sfx.play("hammer", point, 2.0)
-		FXUtil.sparks(scene, point, forward, 8, Color(1.0, 0.9, 0.7))
+		var hit_normal: Vector3 = hit.get("normal", -forward)
+		var prop_mat := VoxelMaterials.METAL if (collider is PropBody and (collider as PropBody).kind in ["car", "barrel", "tanker", "lamp"]) else VoxelMaterials.WOOD
+		if scene != null:
+			FXUtil.impact(scene, point, hit_normal, forward, prop_mat, 0.85)
 		_shake_at(point, 0.30, 6.0)
 		return
 
@@ -299,7 +315,12 @@ func _fire_hammer() -> void:
 	var debris := _debris()
 	var hit_mat := 0
 	if world != null:
-		hit_mat = world.cell_material_at(point - forward * 0.05)
+		# Piece 16 look fix: sample the solid just inside the hit face, so the
+		# impact ring follows the real hit material instead of the concrete
+		# fallback on every preset.
+		hit_mat = world.cell_material_at(point + forward * 0.08)
+		if hit_mat <= 0:
+			hit_mat = world.cell_material_at(point - forward * 0.05)
 		var result := world.destroy_impact(point, forward, radius, depth, 5)
 		if int(result["count"]) == 0:
 			# A recessed window or a door trim can sit in front of the voxels.
@@ -315,11 +336,10 @@ func _fire_hammer() -> void:
 		if debris != null and int(result["count"]) > 0:
 			debris.call("spawn_rubble", result["positions"], result["materials"], point + forward, 0.7 + 0.15 * float(_hammer_hits))
 			debris.call("shockwave", point, 3.0 + float(_hammer_hits) * 0.4, 7.0 + 2.0 * float(_hammer_hits))
-	if hit_mat == VoxelMaterials.METAL:
-		FXUtil.sparks(scene, point, forward, 16, Color(1.0, 0.88, 0.55))
-	else:
-		FXUtil.sparks(scene, point, forward, 10)
 	if scene != null:
+		var hit_normal: Vector3 = hit.get("normal", -forward)
+		var surface_mat := hit_mat if hit_mat > 0 else VoxelMaterials.CONCRETE
+		FXUtil.impact(scene, point, hit_normal, forward, surface_mat, 1.0 + 0.14 * float(_hammer_hits - 1))
 		BlastFX.spawn_smoke(scene, point + forward * 0.12, 0.18 + 0.04 * float(_hammer_hits))
 	Sfx.play("hammer", point, 1.0, 1.0 + 0.04 * float(_hammer_hits))
 	_shake_at(point, 0.35 + 0.06 * float(_hammer_hits - 1), 7.0)
@@ -416,7 +436,9 @@ func detonate_c4() -> void:
 		var normal := normals[i] if i < normals.size() else Vector3.UP
 		var mats := PackedByteArray()
 		var count := 0
+		var hit_mat := -1
 		if world != null:
+			hit_mat = world.cell_material_at(point - normal * 0.05)
 			# Wide and shallow: the wall falls as a panel, not a ball-shaped hole.
 			var result := world.destroy_disc(point, normal, C4_RADIUS, C4_DEPTH, 0.0)
 			mats = result["materials"]
@@ -425,7 +447,7 @@ func detonate_c4() -> void:
 				debris.call("spawn_rubble", result["positions"], result["materials"], point, 1.6)
 		if debris != null:
 			debris.call("shockwave", point, C4_RADIUS * 3.0, 12.0)
-		BlastFX.spawn(scene, point, "c4")
+		BlastFX.spawn(scene, point, "c4", normal, hit_mat, false)
 		Sfx.play("c4", point, 3.0)
 		Sfx.for_materials(mats, point)
 		_damage_props(point, C4_RADIUS * 1.4, 1.0)

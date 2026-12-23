@@ -56,7 +56,9 @@ func _burst(pos: Vector3) -> void:
 	if scene == null:
 		queue_free()
 		return
-	BlastFX.spawn_smoke(scene, pos, 0.45)
+	# The shell itself pops with the cluster blast (flash, shock, two fireballs,
+	# smoke); the twelve bomblets then fall and each makes a small blast.
+	BlastFX.spawn(scene, pos, "cluster", Vector3.UP, -1, true)
 	Sfx.play("rocket", pos, -5.0, 1.5)
 	for i in BOMBLETS:
 		var dir := Vector3(

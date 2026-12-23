@@ -168,6 +168,7 @@ func _play(name: String, pos: Vector3, volume_db: float, pitch: float) -> void:
 	var gap_ms := int(float(MIN_GAP.get(wanted, 0.02)) * 1000.0)
 	if now - int(_last.get(wanted, -100000)) < gap_ms:
 		return
+	FrameProfiler.enter("audio")
 	_last[wanted] = now
 	var debris := DEBRIS_NAMES.has(wanted)
 	if debris and _hush_tween != null and _hush_tween.is_valid():
@@ -189,6 +190,7 @@ func _play(name: String, pos: Vector3, volume_db: float, pitch: float) -> void:
 		real.volume_db = volume_db - 5.0 + randf_range(-1.5, 1.0)
 		real.pitch_scale = clampf(pitch * randf_range(0.80, 0.96), 0.55, 1.4)
 		real.play()
+	FrameProfiler.leave()
 
 
 func _make_player() -> AudioStreamPlayer3D:

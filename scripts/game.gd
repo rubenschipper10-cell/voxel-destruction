@@ -2,6 +2,8 @@ extends Node3D
 
 ## Game root: mouse capture, pause handling and HUD wiring.
 
+const AMBIENT_FX := preload("res://scripts/fx/ambient_fx.gd")
+
 @onready var world: VoxelWorld = $VoxelWorld
 @onready var hud: HUD = $HUD
 @onready var player: Player = $Player
@@ -16,6 +18,7 @@ var _goal_t := 0.0
 var _start_origin := Vector3.ZERO
 var _start_yaw := 0.0
 var _resetting := false
+var _ambient: Node3D
 
 
 func _ready() -> void:
@@ -31,7 +34,22 @@ func _ready() -> void:
 	hud.set_paused(false)
 	hud.reset_pressed.connect(reset_map)
 	player.flying_changed.connect(hud.set_flying)
+	_ambient = AMBIENT_FX.new() as Node3D
+	if _ambient != null:
+		_ambient.name = "AmbientFX"
+		add_child(_ambient)
 	_updater_wiring()
+	# Build the shared particle materials and the emitter pool while the map
+	# loads, so the first blast or collapse does not pay for them.
+	BlastFX.warm_up(get_tree())
+	FXUtil.warm_up(get_tree())
+	NukeFX.warm_up()
+	# Piece 10: calibrate once at load so the nuke can drop secondary FX on a
+	# slow host. frame_budget_test calibrates again before every measured run.
+	var cal := FrameProfiler.calibrate()
+	print("HOST_CALIBRATION: min=%.2fms median=%.2fms max=%.2fms slow=%s" % [
+		float(cal["min_ms"]), float(cal["median_ms"]), float(cal["max_ms"]), str(FrameProfiler.host_slow()),
+	])
 	_update_goal()
 
 
@@ -107,6 +125,8 @@ func reset_map() -> void:
 		fire.call("reset")
 	FXUtil.clear_transient(get_tree())
 	player.reset_to(_start_origin, _start_yaw)
+	if _ambient != null and _ambient.has_method("reset_fx"):
+		_ambient.call("reset_fx")
 	hud.set_destroyed(0)
 	hud.set_goal(0.0, 0, props.fuel_total() if props != null else 0)
 	_goal_t = 0.0

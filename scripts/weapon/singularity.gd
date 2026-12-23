@@ -123,7 +123,7 @@ func _carve() -> void:
 	if _debris != null and int(result["count"]) > 0:
 		# No outward impulse: the well must pull, not blow. The new pieces
 		# start at rest and the next pull tick drags them toward the centre.
-		_debris.call("spawn_rubble_fast", result["positions"], result["materials"], global_position, 0.0)
+		_debris.call("spawn_rubble", result["positions"], result["materials"], global_position, 0.0)
 	if _carve_i == 1:
 		# Cracks run out while the material is sucked away.
 		var dirs: Array[Vector3] = []
@@ -132,7 +132,7 @@ func _carve() -> void:
 			dirs.append(Vector3(cos(a), 0.28 * sin(float(i) * 1.7), sin(a)).normalized())
 		var cracks := _world.destroy_lines(global_position, dirs, 6.0, 0.10, 0.0, 90)
 		if _debris != null and int(cracks["count"]) > 0:
-			_debris.call("spawn_rubble_fast", cracks["positions"], cracks["materials"], global_position, 0.0)
+			_debris.call("spawn_rubble", cracks["positions"], cracks["materials"], global_position, 0.0)
 	_carve_i += 1
 	_shake(0.16, 13.0)
 
@@ -147,10 +147,10 @@ func _collapse() -> void:
 	if _world != null:
 		var crush := _world.destroy_sphere(global_position, CRUSH_RADIUS)
 		if int(crush["count"]) > 0 and _debris != null:
-			_debris.call("spawn_rubble_fast", crush["positions"], crush["materials"], global_position, 0.0)
+			_debris.call("spawn_rubble", crush["positions"], crush["materials"], global_position, 0.0)
 		var pulse := _world.destroy_shell(global_position, CRUSH_RADIUS, PULSE_RADIUS, 260, true)
 		if int(pulse["count"]) > 0 and _debris != null:
-			_debris.call("spawn_rubble_fast", pulse["positions"], pulse["materials"], global_position, 0.8)
+			_debris.call("spawn_rubble", pulse["positions"], pulse["materials"], global_position, 0.8)
 		# Now let the load bring down the strained frame. Thin full-width
 		# slices run one per frame, with the normal quiet collapse effects.
 		var collapse := get_tree().get_first_node_in_group("collapse_manager")

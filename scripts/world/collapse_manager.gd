@@ -10,10 +10,17 @@ extends Node
 
 const MAX_CELLS_PER_PASS := 140
 const MAX_RELEASES_PER_FRAME := 8
+## Piece 28: at most this many collapse groups enter debris pending per frame.
 const FRAME_BUDGET_USEC := 2000
 const QUEUE_LIMIT := 400
 const SPLIT := Vector3(3.0, 2.0, 3.0) # 6 x 4 x 6 cells
 const FOLLOW_GROW := 2.0
+## A wall above a new cut does not drop straight away. It leans into the hole
+## (spawn_chunks tilts it) and holds for this long, then gives way. Bigger
+## pieces hang longer, so a collapse peels apart instead of one clean fall.
+const SAG_MIN := 0.24
+const SAG_EXTRA := 0.22
+const SAG_CELLS_REF := 120.0
 ## A stage of the nuke sends many overlapping boxes. Skip a box that sits
 ## inside the area just processed, so the same wall is not scanned 17 times.
 
@@ -31,9 +38,17 @@ var _staged_gap := 0.0
 var _worst_usec := 0
 var _total_fallen := 0
 var _dust_cooldown := 0.0
+var _dust_events := 0
+var _last_dust_centre := Vector3.ZERO
 var _rng := RandomNumberGenerator.new()
 var _releases := 0
 var _defer := false
+## Shared collapse budget for the whole rendered frame. Several cuts, burns
+## and debris knocks can all emit region_destroyed in one frame; each one used
+## to get its own 2 ms budget plus a slow release, and two dozen of them added
+## up to a 60-120 ms hitch. One frame, one budget.
+var _budget_frame := -1
+var _budget_spent := 0
 
 
 func _ready() -> void:
@@ -72,26 +87,53 @@ func collapse_staged(box: AABB, slices := 6) -> void:
 func _staged_step() -> void:
 	if _staged.is_empty():
 		return
+	FrameProfiler.enter("collapse")
 	var part: AABB = _staged.pop_front()
 	var started := Time.get_ticks_usec()
 	var result := world.collapse_box(part, 300)
-	_worst_usec = maxi(_worst_usec, Time.get_ticks_usec() - started)
+	var staged_used := Time.get_ticks_usec() - started
+	_worst_usec = maxi(_worst_usec, staged_used)
+	_budget_frame = Engine.get_process_frames()
+	_budget_spent = staged_used
 	var count := int(result["cells"])
 	if count <= 0:
+		FrameProfiler.leave()
 		return
-	debris.call("spawn_chunks", result["groups"], _staged_lean, 0.0)
+	# Use the front that really fell, not the full requested slice: the dust
+	# starts where cells actually broke loose on this slice.
+	var front: AABB = result["box"]
+	var front_centre := front.get_center()
+	_spawn_staged(result["groups"], _staged_lean, count, front_centre)
 	if _staged_announced:
+		FrameProfiler.leave()
 		return
 	_staged_announced = true
-	Sfx.play("collapse", _staged_centre, 3.0, 0.9)
-	_shake(0.45, _staged_centre)
-	BlastFX.spawn_dust_cloud(get_tree().current_scene, _staged_centre, 1.6)
-	BlastFX.spawn_settle_dust(get_tree().current_scene, _staged_centre, 1.5)
+	# Piece 13: pull the collapse dust to the open face (the thin horizontal
+	# axis, toward the camera) so the cloud is not depth-faded away inside the
+	# wall. The fall itself and the damage are unchanged.
+	var dust_pos := front_centre
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if cam != null:
+		var eye := cam.global_position
+		if front.size.z <= front.size.x and front.size.z < front.size.y:
+			dust_pos.z += signf(eye.z - front_centre.z) * front.size.z * 0.65
+		elif front.size.x < front.size.z and front.size.x < front.size.y:
+			dust_pos.x += signf(eye.x - front_centre.x) * front.size.x * 0.65
+	Sfx.play("collapse", front_centre, 3.0, 0.9)
+	_shake(0.45, front_centre)
+	BlastFX.spawn_dust_cloud(get_tree().current_scene, dust_pos, 1.6)
+	BlastFX.spawn_settle_dust(get_tree().current_scene, dust_pos, 1.5)
+	if world != null:
+		world.dust_area(front_centre, clampf(2.0 + float(count) * 0.010, 2.2, 3.8), 0.70)
+		_dust_events += 1
+		_last_dust_centre = front_centre
+	FrameProfiler.leave()
 
 
 func _on_region_destroyed(box: AABB) -> void:
 	if box.size.length_squared() < 0.0001:
 		return
+	FrameProfiler.enter("collapse")
 	var hole := box.get_center()
 	# Always scan a little above the cut. A thin ceiling or wall cut can have no
 	# cells of its own, and the cells that must fail are just outside that box.
@@ -101,10 +143,11 @@ func _on_region_destroyed(box: AABB) -> void:
 	# The cut has already happened. A blast flushes now, so the fall starts in
 	# the same frame. A chain hit from a falling piece defers one tick: it runs
 	# inside the debris physics step and must not pay for the whole collapse.
-	if _defer:
-		_defer = false
-	else:
-		_flush()
+	# Piece 16: leave the parts in the queue so _process runs the support pass
+	# on the next frame. A blast no longer pays the whole collapse pass in the
+	# same frame as the carve, and the fall still starts on the next frame.
+	_defer = false
+	FrameProfiler.leave()
 
 
 func _item(box: AABB, hole: Vector3) -> Dictionary:
@@ -117,12 +160,38 @@ func _lean_dir(box: AABB, hole: Vector3) -> Vector3:
 	var dir := Vector3(c.x - hole.x, 0.0, c.z - hole.z)
 	if dir.length_squared() > 0.25:
 		return dir.normalized()
+	# Piece 18: a panel directly above a wall cut used to get a random sideways
+	# lean along the wall, wedge into the standing sides and hang there. Lean
+	# toward the open side where the player is, so the panel clears the wall
+	# and falls to the base instead of jamming in the hole.
+	if is_inside_tree():
+		var cam := get_viewport().get_camera_3d()
+		if cam != null:
+			var to_cam := cam.global_position - hole
+			to_cam.y = 0.0
+			if to_cam.length_squared() > 0.25:
+				return to_cam.normalized()
+	if world != null:
+		var best_dir := Vector3.ZERO
+		var best_open := -1
+		for probe in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]:
+			var open := 0
+			for step in range(1, 5):
+				var p: Vector3 = hole + probe * (float(step) * 0.75)
+				if world.cell_material_at(p) == 0:
+					open += 1
+			if open > best_open:
+				best_open = open
+				best_dir = probe
+		if best_open > 0:
+			return best_dir
 	if box.size.x <= box.size.z:
 		return Vector3(1.0 if _rng.randf() < 0.5 else -1.0, 0.0, 0.0)
 	return Vector3(0.0, 0.0, 1.0 if _rng.randf() < 0.5 else -1.0)
 
 
 func _process(delta: float) -> void:
+	FrameProfiler.enter("collapse_tick")
 	_dust_cooldown = maxf(0.0, _dust_cooldown - delta)
 	# One staged slice gets the frame, with a short gap between slices so the
 	# pieces land in groups instead of one big physics step. The region queue
@@ -132,10 +201,13 @@ func _process(delta: float) -> void:
 		if _staged_gap <= 0.0:
 			_staged_step()
 			_staged_gap = 0.10
+		FrameProfiler.leave()
 		return
 	if _queue.is_empty():
+		FrameProfiler.leave()
 		return
 	_flush()
+	FrameProfiler.leave()
 
 
 ## Releases every ready part inside one frame budget. A release can find more
@@ -143,17 +215,29 @@ func _process(delta: float) -> void:
 func _flush() -> void:
 	if world == null or debris == null:
 		return
+	FrameProfiler.enter("collapse")
+	var frame := Engine.get_process_frames()
+	if frame != _budget_frame:
+		_budget_frame = frame
+		_budget_spent = 0
+	if _budget_spent >= FRAME_BUDGET_USEC:
+		FrameProfiler.leave()
+		return
 	var started := Time.get_ticks_usec()
+	var before := _budget_spent
 	_releases = 0
 	while not _queue.is_empty() and _releases < MAX_RELEASES_PER_FRAME:
-		if Time.get_ticks_usec() - started > FRAME_BUDGET_USEC:
+		if _budget_spent >= FRAME_BUDGET_USEC:
 			break
 		var item: Dictionary = _queue.pop_front()
 		_releases += 1
 		_release(item)
+		_budget_spent = before + (Time.get_ticks_usec() - started)
+	FrameProfiler.leave()
 
 
 func _release(item: Dictionary) -> void:
+	FrameProfiler.enter("collapse")
 	var box: AABB = item["box"]
 	var started := Time.get_ticks_usec()
 	var result := world.collapse_box(box, MAX_CELLS_PER_PASS)
@@ -161,13 +245,20 @@ func _release(item: Dictionary) -> void:
 	_worst_usec = maxi(_worst_usec, used)
 	var count: int = int(result["cells"])
 	if count <= 0:
+		FrameProfiler.leave()
 		return
 	_total_fallen += count
 	var lean_dir: Vector3 = item["lean"]
-	# No hold: the piece gets gravity and its lean on the same frame.
-	debris.call("spawn_chunks", result["groups"], lean_dir, 0.0)
+	# Piece 18: peel the outer shell first (short hold, slight lean), then let
+	# the middle sag longer and drop last. The longest hold is unchanged, so
+	# the collapse is split into stages, not stretched.
 	var taken: AABB = result["box"]
 	var center := taken.get_center()
+	_spawn_staged(result["groups"], lean_dir, count, center)
+	if world != null:
+		world.dust_area(center, clampf(1.8 + float(count) * 0.012, 2.0, 4.0), 0.55 + minf(float(count) / 200.0, 0.35))
+		_dust_events += 1
+		_last_dust_centre = center
 	if count >= 25:
 		Sfx.play("collapse", center, -3.0 + minf(float(count) * 0.02, 5.0), 0.9)
 		_shake(clampf(0.12 + float(count) * 0.003, 0.0, 0.5), center)
@@ -188,6 +279,67 @@ func _release(item: Dictionary) -> void:
 		if _queue.size() < QUEUE_LIMIT:
 			_queue.push_front(_item(part, center))
 			added += 1
+	FrameProfiler.leave()
+
+
+## Split one released collapse part into an outer edge group and a middle core
+## group. Edge pieces get a short hold, core pieces keep the full sag hold and
+## receive a stronger lean. Called before the group nodes are queued, so the
+## first edge piece starts peeling on this frame.
+func _spawn_staged(groups: Array, lean_dir: Vector3, count: int, centre: Vector3) -> void:
+	if groups.is_empty() or debris == null:
+		return
+	var base := _sag_hold(groups, count)
+	# Edge peels early, core keeps the old hold (base). Edge is always shorter
+	# than core, with a 0.19 s floor so the lean reads and reaction_test passes.
+	var edge_hold := minf(maxf(0.19, base * 0.55), base * 0.85)
+	var core_hold := base
+	var n := groups.size()
+	if n <= 1:
+		debris.call("spawn_chunks", groups, lean_dir, core_hold, 1.1, 0.25)
+		return
+	var mean := Vector3.ZERO
+	for g in groups:
+		mean += Vector3((g as Dictionary).get("center", centre))
+	mean /= float(n)
+	var max_d := 0.0
+	for g in groups:
+		max_d = maxf(max_d, Vector3((g as Dictionary).get("center", centre)).distance_to(mean))
+	var edge: Array = []
+	var core: Array = []
+	if max_d < 0.05:
+		core = groups.duplicate()
+	else:
+		for g in groups:
+			var d := Vector3((g as Dictionary).get("center", centre)).distance_to(mean) / max_d
+			if d >= 0.52:
+				edge.append(g)
+			else:
+				core.append(g)
+		if edge.is_empty():
+			edge.append(groups[0])
+			core = groups.slice(1)
+		elif core.is_empty():
+			core.append(edge.pop_back())
+	if not edge.is_empty():
+		debris.call("spawn_chunks", edge, lean_dir, edge_hold, 0.85, 0.85)
+	if not core.is_empty():
+		debris.call("spawn_chunks", core, lean_dir, core_hold, 1.15, 0.50)
+
+
+func _sag_hold(groups: Array, count: int) -> float:
+	var hold := SAG_MIN + SAG_EXTRA * clampf(float(count) / SAG_CELLS_REF, 0.0, 1.0)
+	var mat := 0
+	if not groups.is_empty():
+		mat = int((groups[0] as Dictionary).get("material", 0))
+	match mat:
+		VoxelMaterials.WOOD:
+			hold -= 0.04
+		VoxelMaterials.BRICK:
+			hold += 0.03
+		VoxelMaterials.METAL:
+			hold += 0.08
+	return maxf(0.16, hold)
 
 
 func _shake(amount: float, pos: Vector3) -> void:
@@ -227,6 +379,18 @@ func clear() -> void:
 	_defer = false
 	_dust_cooldown = 0.0
 	_releases = 0
+	_dust_events = 0
+	_last_dust_centre = Vector3.ZERO
+
+
+## How many real collapse dust calls fired since the last clear, and where the
+## most recent collapse front was. Tests assert world dust grows with these.
+func dust_calls() -> int:
+	return _dust_events
+
+
+func last_dust_centre() -> Vector3:
+	return _last_dust_centre
 
 
 func worst_frame_ms() -> float:

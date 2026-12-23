@@ -303,8 +303,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.15.0" or Updater.compare_versions("0.15.0", running) != 0:
-		push_error("smoke: running version is not 0.15.0 (%s)" % running)
+	if running != "0.16.0" or Updater.compare_versions("0.16.0", running) != 0:
+		push_error("smoke: running version is not 0.16.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -497,9 +497,10 @@ func _run_weapons() -> void:
 			_failed = true
 		await _wait(0.20)
 
-		if i == 3 or i == 8:
-			# The nuke and the torpedo start on a clean body field. The
-			# Singularity keeps its field: its pull check needs loose bodies.
+		if i == 0 or i == 3 or i == 8:
+			# The hammer, nuke and torpedo start on a clean body field, so
+			# barrel debris cannot block the hammer ray or fill the body cap.
+			# The Singularity keeps its field: its pull check needs loose bodies.
 			_debris.call("reset_all")
 		var cells_before := _world.destroyed_total
 		var debris_before := int(_debris.call("spawned_count"))
@@ -515,7 +516,10 @@ func _run_weapons() -> void:
 			# Seed after the orb has stuck, so the fresh bodies meet the active
 			# pull instead of settling on the street first.
 			await _wait(0.30)
-			_seed_pull_bodies(SPOTS[i])
+			var orb: Node3D = null
+			for node in get_nodes_in_group("singularity"):
+				orb = node as Node3D
+			_seed_pull_bodies(orb.global_position if orb != null else SPOTS[i])
 		await _wait(WAITS[i])
 		if i == 3 or i == 7 or i == 8:
 			_measuring = false
@@ -559,15 +563,17 @@ func _run_weapons() -> void:
 			await _check_nuke_batches()
 
 
-## Puts sixteen loose cells on the street in front of the tower, inside the
+## Puts sixteen loose cells on the street in front of the stuck orb, inside the
 ## Singularity's pull radius, so the inward-pull check has bodies to move.
-func _seed_pull_bodies(spot: Vector3) -> void:
+## The old seed used spot + (0, 0, -8): behind the player and about 18 m from
+## the orb, outside the 12 m radius, so it never reached the well at all.
+func _seed_pull_bodies(centre: Vector3) -> void:
 	var groups: Array[Dictionary] = []
-	var base := spot + Vector3(0, 0, -8)
+	var base := centre + Vector3(-0.9, 0.0, -6.2)
 	for k in 16:
-		var x := base.x + float(k % 4) * 0.6 - 0.9
-		var z := base.z + float(k / 4) * 0.6 - 0.6
-		var cell := Vector3i(int(floor(x / 0.5)), 1, int(floor(z / 0.5)))
+		var x := base.x + float(k % 4) * 0.6
+		var z := base.z + float(k / 4) * 0.6
+		var cell := Vector3i(int(floor(x / 0.5)), 2, int(floor(z / 0.5)))
 		groups.append({
 			"center": Vector3(cell) * 0.5 + Vector3.ONE * 0.25,
 			"size": Vector3.ONE * 0.5,
@@ -583,9 +589,11 @@ func _fire_weapon(index: int) -> void:
 		_weapons.call("fire")
 		_player.rotation.y = PI - 0.30
 		await _wait(0.26)
+		await _wait_c4_ready()
 		_weapons.call("fire")
 		_player.rotation.y = PI + 0.30
 		await _wait(0.26)
+		await _wait_c4_ready()
 		_weapons.call("fire")
 		_player.rotation.y = PI
 		await _wait(0.10)
@@ -600,6 +608,15 @@ func _fire_weapon(index: int) -> void:
 			_failed = true
 		return
 	_weapons.call("fire")
+
+
+## Wait until the C4 cooldown is really over, so a slow frame cannot make the
+## test place two charges instead of three.
+func _wait_c4_ready() -> void:
+	var guard := 0
+	while not bool(_weapons.call("ready_to_fire", 2)) and guard < 120:
+		await _wait(0.03)
+		guard += 1
 
 
 ## The nuke must damage in stages, each stage small enough for the frame, and
@@ -990,7 +1007,12 @@ func _test_full_collapse() -> void:
 	]
 	_weapons.call("set_active", 1)
 	var fell_before := _world.collapsed_total
+	var dust_before := int((_world.call("look_stats") as Dictionary)["dust"])
+	var dust_calls_before := int(_collapse.call("dust_calls"))
 	_debris.call("reset_stats")
+	# Let the launcher equip frame finish before the window opens, so a
+	# setup frame delta is not counted as a collapse frame.
+	await _wait(0.05)
 	_max_delta = 0.0
 	_measuring = true
 	for side in sides:
@@ -1019,6 +1041,23 @@ func _test_full_collapse() -> void:
 		_failed = true
 	if debris_ms > 20.0:
 		push_error("smoke: debris script cost is %.2f ms in one frame (gate 20.0)" % debris_ms)
+		_failed = true
+	# Real collapse dust from the firing path: the collapse manager must call
+	# dust_area at the fallen front and the world dust cells must grow.
+	var dust_calls := int(_collapse.call("dust_calls")) - dust_calls_before
+	var dust_after := int((_world.call("look_stats") as Dictionary)["dust"])
+	var dust_centre: Vector3 = _collapse.call("last_dust_centre")
+	print("smoke: collapse dust calls=%d world_dust_before=%d world_dust_after=%d centre=%.1f,%.1f,%.1f" % [
+		dust_calls, dust_before, dust_after, dust_centre.x, dust_centre.y, dust_centre.z,
+	])
+	if dust_calls <= 0:
+		push_error("smoke: the real full collapse made no dust_area call")
+		_failed = true
+	if dust_after <= dust_before:
+		push_error("smoke: world dust cells did not grow in the full collapse (%d -> %d)" % [dust_before, dust_after])
+		_failed = true
+	if not dust_centre.is_finite() or dust_centre.length_squared() < 0.01:
+		push_error("smoke: no finite collapse front centre for the dust")
 		_failed = true
 
 
@@ -1194,18 +1233,18 @@ func _test_shake() -> void:
 		push_error("smoke: the shake slider is not 0 to 100")
 		_failed = true
 
+	# Sample the peak over the whole decay. A single _process() call lands on
+	# one phase of the two sine waves, and that phase can be near zero at 100
+	# while 25 happens to sit near a crest.
 	GameSettings.shake = 0
 	_player.call("add_trauma", 1.0)
-	_player.call("_process", 0.016)
-	var off0 := absf(camera.h_offset) + absf(camera.v_offset) + absf(head.rotation.z)
+	var off0 := _shake_peak(camera, head)
 	GameSettings.shake = 25
 	_player.call("add_trauma", 1.0)
-	_player.call("_process", 0.016)
-	var off25 := absf(camera.h_offset) + absf(camera.v_offset)
+	var off25 := _shake_peak(camera, head)
 	GameSettings.shake = 100
 	_player.call("add_trauma", 1.0)
-	_player.call("_process", 0.016)
-	var off100 := absf(camera.h_offset) + absf(camera.v_offset)
+	var off100 := _shake_peak(camera, head)
 	print("smoke: shake off=%.4f at25=%.4f at100=%.4f (old travel was 12.0)" % [off0, off25, off100])
 	if off0 > 0.000001:
 		push_error("smoke: shake is not zero at setting 0")
@@ -1225,6 +1264,15 @@ func _test_shake() -> void:
 		_failed = true
 	GameSettings.set_shake(25)
 	_player.call("reset_to", _player.global_position, _player.global_rotation.y)
+
+
+## Peak camera offset plus head roll over one trauma decay (14 frames at 60 Hz).
+func _shake_peak(camera: Camera3D, head: Node3D) -> float:
+	var peak := 0.0
+	for i in 14:
+		_player.call("_process", 1.0 / 60.0)
+		peak = maxf(peak, absf(camera.h_offset) + absf(camera.v_offset) + absf(head.rotation.z))
+	return peak
 
 
 func _find_child_named(root: Node, wanted: String) -> Node:

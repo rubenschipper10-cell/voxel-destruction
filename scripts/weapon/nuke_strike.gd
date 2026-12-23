@@ -6,6 +6,7 @@ extends Node3D
 ## a cell budget, and its rubble takes the fast path, so no single stage can
 ## take the frame down with it.
 
+const NUKE_FX := preload("res://scripts/fx/nuke_fx.gd")
 const INNER_RADIUS := 4.0
 const SHELLS := [
 	Vector2(4.0, 6.5),
@@ -40,6 +41,7 @@ var _debris: Node = null
 
 
 func setup(center: Vector3) -> void:
+	FrameProfiler.enter("weapon")
 	_center = center
 	global_position = center
 	add_to_group("reset_clear")
@@ -80,6 +82,7 @@ func setup(center: Vector3) -> void:
 			tree.create_timer(delay).timeout.connect(func() -> void:
 				_ignite_ring(radius, count, fire_radius)
 			)
+	FrameProfiler.leave()
 
 
 ## Starts fires at points around a ring, so the heat reaches real buildings
@@ -94,20 +97,12 @@ func _ignite_ring(radius: float, count: int, fire_radius: float) -> void:
 		fire.call("ignite", p, fire_radius)
 
 
-## The nuke visuals live in scripts/fx/nuke_fx.gd. It is loaded by path, so the
-## weapon files do not fail to parse while the FX module is being written, and
-## the standard blast profile still covers the hit if it is missing.
+## The nuke visuals live in scripts/fx/nuke_fx.gd, preloaded with the weapon
+## so the first shot does not compile the script on its blast frame.
 func _spawn_visual(scene: Node) -> void:
 	if scene == null:
 		return
-	var path := "res://scripts/fx/nuke_fx.gd"
-	var script: Script = null
-	if ResourceLoader.exists(path):
-		script = load(path) as Script
-	if script != null and script.has_method("spawn"):
-		script.call("spawn", scene, _center, 13.5)
-		return
-	BlastFX.spawn(scene, _center, "nuke")
+	NUKE_FX.spawn(scene, _center, 13.5, FrameProfiler.host_slow())
 
 
 func _process(delta: float) -> void:
@@ -130,6 +125,7 @@ func _process(delta: float) -> void:
 func _run_stage() -> void:
 	if _world == null or not is_instance_valid(_world):
 		return
+	FrameProfiler.enter("weapon")
 	_stage += 1
 	var started := Time.get_ticks_usec()
 	var result: Dictionary = {}
@@ -152,6 +148,7 @@ func _run_stage() -> void:
 	_stages += 1
 	if count <= 0:
 		_worst_usec = maxi(_worst_usec, Time.get_ticks_usec() - started)
+		FrameProfiler.leave()
 		return
 	if _debris != null and is_instance_valid(_debris):
 		var power := 2.6
@@ -159,7 +156,11 @@ func _run_stage() -> void:
 			var shell_size: Vector2 = SHELLS[_stage - INNER_STAGES - 1]
 			power = clampf(shell_size.y / 2.4, 1.0, 3.4)
 		if _debris.has_method("spawn_rubble_fast"):
-			_debris.call("spawn_rubble_fast", result["positions"], result["materials"], _center, power)
+			# Piece 12: pack 96 cells per body so the nuke pushes far fewer convex
+			# bodies through Jolt while keeping all removed cells and 4 pieces
+			# per cell (fast piece cap 384).
+			FrameProfiler.begin_pacing(1.0)
+			_debris.call("spawn_rubble_fast", result["positions"], result["materials"], _center, power, 96)
 		else:
 			_debris.call("spawn_rubble", result["positions"], result["materials"], _center, power)
 	var mats: PackedByteArray = result.get("materials", PackedByteArray())
@@ -167,6 +168,7 @@ func _run_stage() -> void:
 	var total := Time.get_ticks_usec() - started
 	_worst_debris_usec = maxi(_worst_debris_usec, total - carve)
 	_worst_usec = maxi(_worst_usec, total)
+	FrameProfiler.leave()
 
 
 func worst_stage_ms() -> float:

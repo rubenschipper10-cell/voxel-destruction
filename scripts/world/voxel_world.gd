@@ -21,10 +21,9 @@ const BARREL_REACH := 1.4
 
 ## A hit leaves a damaged rim, not a clean cut. Damage runs from 0 to 2: a
 ## cracked cell is easier to remove on the next hit, and badly cracked concrete
-## and wood carry less span. The darker colour makes the crack visible, and
-## RESET MAP clears both the damage and the colour.
+## and wood carry less span. The level is stored on the cell and drawn as
+## cracks by the voxel shader; RESET MAP clears the damage and the drawing.
 const MAX_DAMAGE := 2
-const DAMAGE_TINT := [1.0, 0.78, 0.58]
 const DAMAGE_BLAST := [0.0, 0.18, 0.30]
 const DAMAGE_SPAN := [1.0, 0.94, 0.82]
 ## A blast can remove thousands of cells. Crack a spread sample of the rim,
@@ -32,10 +31,40 @@ const DAMAGE_SPAN := [1.0, 0.94, 0.82]
 const RIM_CRACK_MAX := 900
 const RIM_DUST_MIN := 24
 const RIM_DUST_COOLDOWN := 0.4
-## A dark crack is cheap to draw but not free. Tint a slice of the queue each
-## frame, so a nuke stage never pays for the whole rim in its damage frame.
+## A crack level is cheap to write but not free. Push a slice of the queue
+## into the chunk instance data each frame, so a nuke stage never pays for the
+## whole rim in its damage frame.
 const TINT_PER_FRAME := 240
+const TINT_BUDGET_USEC := 220
 const TINT_QUEUE_MAX := 8000
+## Damage look (piece 7): fresh face age, crack drawing, scorch, wet road and
+## dust film are stored on the real cells and drawn in the voxel shader. The
+## area jobs below walk the grid over a few frames inside a small budget, so a
+## rocket scorch lands at once and a nuke never pays for it all in one frame.
+const LOOK_REACH_MUL := [0.78, 1.0, 1.10, 1.20]
+const LOOK_STRENGTH_MUL := [0.80, 1.0, 1.08, 1.15]
+const LOOK_CELLS_PER_FRAME := 220
+const LOOK_BUDGET_USEC := 240
+const LOOK_JOB_LIMIT := 96
+## Rim raw-face marking for a huge carve runs in slices: a small first slice
+## keeps the damage frame in budget, then the rest drains over the next frames.
+const RAW_MARK_PER_FRAME := 500
+## Crack growth: a hit leaves cracked rim cells at once, then short crack
+## fronts run outward one wave every few physics frames. The footprint, depth
+## and branch count depend on the material. Only weak or badly cracked cells
+## break off; metal darkens and bends but does not crumble from a crack.
+const CRACK_TICK_FRAMES := 3
+const CRACK_STEPS_PER_TICK := 90
+const CRACK_SEEDS_MAX := 28
+const CRACK_FRONT_BUDGET := 44
+const CRACK_FRONTS_MAX := 12
+const CRACK_DEPTH := [0, 4, 4, 5, 3, 2, 4]
+const CRACK_BREAK_WAVE := [0, 4, 4, 5, 3, 99, 3]
+const CRACK_BRANCH := [0, 2, 2, 1, 3, 1, 3]
+## Piece 20: target time for each crack front, from the hit fan to its last
+## wave. Every step is timed from the clock, so growth is staged over
+## 0.15-0.6 s instead of finishing in a few fixed ticks.
+const CRACK_GROW_S := [0.0, 0.36, 0.30, 0.40, 0.24, 0.30, 0.40]
 const NEIGHBOURS := [
 	Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
 	Vector3i(0, 1, 0), Vector3i(0, -1, 0),
@@ -52,10 +81,13 @@ const SPAN := {
 	VoxelMaterials.METAL: 6,
 	VoxelMaterials.ASPHALT: 1,
 }
+## Same span table by material id, for the hot collapse path.
+const SPAN_BY_ID := [0.0, 20.0, 2.0, 10.0, 2.0, 6.0, 1.0]
 
 signal cells_destroyed(total: int)
 signal region_destroyed(box: AABB)
 signal barrel_loose(pos: Vector3, impulse: Vector3)
+signal cracks_broken(positions: Array, materials: PackedByteArray)
 
 var destroyed_total := 0
 var collapsed_total := 0
@@ -75,12 +107,78 @@ var _strain := PackedFloat32Array()
 var _damage := PackedByteArray()
 var _cracked_total := 0
 var _rim_dust_cooldown := 0.0
-## Pending crack colours: x, y, z and the crack level.
+## Pending crack levels: x, y, z and the crack level. The world pushes them
+## into the chunk's instance data so the shader draws the crack on that cell.
 var _tint_queue: Array[Vector4] = []
 var _tint_cursor := 0
+## Damage-look clock (raw face age) and queued surface jobs.
+var _time := 0.0
+var _look_shader_at := -1.0
+var _look_jobs: Array[Dictionary] = []
+## Removed cell indices waiting for their surviving neighbours' raw faces to
+## be marked. Bulk carves mark only the rim after the pass, so interior cells
+## that are also removed cost nothing.
+var _raw_pending := PackedInt32Array()
+## Piece 17: squared limit tables per blast radius (read-only after build).
+## Lowest set bit -> bit position, for iterating 64-bit row cell masks.
+const BIT_INDEX := {1: 0, 2: 1, 4: 2, 8: 3, 16: 4, 32: 5, 64: 6, 128: 7, 256: 8, 512: 9, 1024: 10, 2048: 11, 4096: 12, 8192: 13, 16384: 14, 32768: 15, 65536: 16, 131072: 17, 262144: 18, 524288: 19, 1048576: 20, 2097152: 21, 4194304: 22, 8388608: 23, 16777216: 24, 33554432: 25, 67108864: 26, 134217728: 27, 268435456: 28, 536870912: 29, 1073741824: 30, 2147483648: 31, 4294967296: 32, 8589934592: 33, 17179869184: 34, 34359738368: 35, 68719476736: 36, 137438953472: 37, 274877906944: 38, 549755813888: 39, 1099511627776: 40, 2199023255552: 41, 4398046511104: 42, 8796093022208: 43, 17592186044416: 44, 35184372088832: 45, 70368744177664: 46, 140737488355328: 47, 281474976710656: 48, 562949953421312: 49, 1125899906842624: 50, 2251799813685248: 51, 4503599627370496: 52, 9007199254740992: 53, 18014398509481984: 54, 36028797018963968: 55, 72057594037927936: 56, 144115188075855872: 57, 288230376151711744: 58, 576460752303423488: 59, 1152921504606846976: 60, 2305843009213693952: 61, 4611686018427387904: 62, -9223372036854775808: 63}
+static var _blast_tables := {}
+var _raw_mark_frame := -1
+var _raw_mark_done := 0
+var _look_noise: FastNoiseLite
 var _initial_grid := PackedByteArray()
 var _initial_support := PackedByteArray()
 var _destroyed_above := 0
+var _cracks: Array[Dictionary] = []
+## Piece 16: big blasts defer the rim crack pass so the blast frame does
+## not pay for it; it runs two frames later, after the collapse pass.
+var _crack_pending: Array[Dictionary] = []
+var _crack_hold := 0
+var _crack_clock := 0
+var _crack_events := 0
+var _crack_broken := 0
+## Farthest crack cell or broken cell reached from its hit centre (metres).
+var _crack_reach := 0.0
+## Piece 19 material reactions.
+const REBAR_PER_PASS := 3
+## Piece 20/23: active holds scale with the affected region's rebar volume
+## (concrete and brick cells above ground). A tiny wall gets a small cap; a
+## building pass gets a proportional cap instead of a flat 512 ceiling.
+const REBAR_REGION_MIN := 6
+const REBAR_SCOPE_FRACTION := 0.5
+const REBAR_MIN_S := 0.14
+const REBAR_STEP_S := 0.03
+const RIM_RING_MAX := 24
+var _rim_jobs: Array[Dictionary] = []
+var _rim_dropped_total := 0
+var _rim_last_delay_ms := 0.0
+var _rebar_holds := {}
+var _rebar_jobs: Array[Dictionary] = []
+var _rebar_held_total := 0
+var _rebar_dropped_total := 0
+var _rebar_region_solid := 0
+var _rebar_region_rebar := 0
+var _rebar_region_cap := REBAR_REGION_MIN
+var _rebar_active_peak := 0
+## Piece 24: rebar cells collected since the last 10 Hz sweep. At each sweep
+## the window is reset to the cells of the latest pass, so a large region
+## cannot hold a high cap into a small follow-up box.
+var _rebar_window := {}
+var _rebar_window_sweep_at := -1.0
+var _crack_removed := {}
+var _crack_blocked_mat := 0
+var _crack_usec_total := 0
+var _crack_usec_max := 0
+var _crack_steps := 0
+var _load_last_usec := 0
+var _load_last := {"base_lost": 0, "both_ends": 0, "sagging": 0}
+var _load_base_total := 0
+var _load_both_total := 0
+var _load_sag_total := 0
+var _load_usec_total := 0
+var _load_usec_max := 0
+var _load_passes := 0
+var _glass_last_carve := 0
 var _rng := RandomNumberGenerator.new()
 var _gas_barrels: Array[Dictionary] = []
 var _quiet := false
@@ -93,11 +191,16 @@ var last_group_usec := 0
 func _ready() -> void:
 	add_to_group("voxel_world")
 	_rng.randomize()
+	_look_noise = FastNoiseLite.new()
+	_look_noise.seed = 7331
+	_look_noise.frequency = 0.7
+	_look_noise.fractal_octaves = 2
 	_cells.resize(WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z)
 	_damage.resize(WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z)
 	_damage.fill(0)
 	CityGenerator.build(self)
 	_build_chunks()
+	_build_base_floor()
 	_grid = _cells
 	_cells = PackedByteArray()
 	_rebuild_support()
@@ -113,27 +216,255 @@ func _ready() -> void:
 	_initial_support = _support.duplicate()
 
 
+## Piece 21: solid floor at the bottom of the voxel grid. A nuke crater can
+## remove every ground cell, so without this plane debris fell into the void
+## below y = 0 and was cleaned up far under the road.
+func _build_base_floor() -> void:
+	var floor_body := StaticBody3D.new()
+	floor_body.name = "BaseFloor"
+	floor_body.collision_layer = 1
+	floor_body.collision_mask = 0
+	var phys := PhysicsMaterial.new()
+	phys.friction = 1.45
+	phys.rough = false
+	phys.bounce = 0.0
+	floor_body.physics_material_override = phys
+	var shape := CollisionShape3D.new()
+	# A thick box, not an endless thin plane: a nuke shock can push a fast
+	# body more than a plane thickness in one physics step.
+	var box := BoxShape3D.new()
+	box.size = Vector3(140.0, 4.0, 140.0)
+	shape.shape = box
+	floor_body.position = Vector3(64.0, -2.0, 64.0)
+	floor_body.add_child(shape)
+	add_child(floor_body)
+
+
 func _process(delta: float) -> void:
+	FrameProfiler.enter("world_tick")
+	_time += delta
+	_step_reactions()
+	VoxelChunk.set_look_clock(_time)
+	if _look_shader_at < 0.0 or _time - _look_shader_at >= 0.05:
+		_look_shader_at = _time
+		VoxelChunk.set_look_shader(_time, look_quality())
 	if _rim_dust_cooldown > 0.0:
 		_rim_dust_cooldown = maxf(0.0, _rim_dust_cooldown - delta)
-	if _tint_queue.is_empty():
+	if not _tint_queue.is_empty():
+		var tint_started := Time.get_ticks_usec()
+		var end := mini(_tint_queue.size(), _tint_cursor + TINT_PER_FRAME)
+		var tint_first := _tint_cursor
+		while _tint_cursor < end:
+			if _tint_cursor > tint_first and Time.get_ticks_usec() - tint_started > TINT_BUDGET_USEC:
+				break
+			var job := _tint_queue[_tint_cursor]
+			_tint_cursor += 1
+			var gx := int(job.x)
+			var gy := int(job.y)
+			var gz := int(job.z)
+			if _grid[_idx(gx, gy, gz)] == 0:
+				continue
+			var chunk := _chunk_at(gx, gz)
+			if chunk != null:
+				chunk.set_damage_global(gx, gy, gz, int(job.w))
+		if _tint_cursor >= _tint_queue.size():
+			_tint_queue.clear()
+			_tint_cursor = 0
+	if not _crack_pending.is_empty():
+		if _crack_hold > 0:
+			_crack_hold -= 1
+		else:
+			# One big rim pass per frame: two blasts in quick succession split
+			# their crack work over two frames instead of one spike.
+			var item: Dictionary = _crack_pending.pop_front()
+			_crack_rim(item["positions"], item["materials"], item["bounds"], bool(item.get("fronts", true)), float(item.get("front_r", 0.0)), int(item.get("mark_cap", MAX_DAMAGE)), bool(item.get("final_max", true)), bool(item.get("front_signal", true)))
+			if not _crack_pending.is_empty():
+				_crack_hold = 1
+	_process_look_jobs()
+	_mark_pending_raw(RAW_MARK_PER_FRAME)
+	FrameProfiler.leave()
+
+
+## Piece 19: delayed material reactions run on the world tick, never inside
+## a physics callback.
+func _step_reactions() -> void:
+	if not _rim_jobs.is_empty():
+		var due: Array[Dictionary] = []
+		var rest: Array[Dictionary] = []
+		for job in _rim_jobs:
+			if float(job["at"]) <= _time:
+				due.append(job)
+			else:
+				rest.append(job)
+		_rim_jobs = rest
+		for job in due:
+			_drop_rim_job(job)
+	if not _rebar_jobs.is_empty():
+		var rdue: Array[Dictionary] = []
+		var rrest: Array[Dictionary] = []
+		for job in _rebar_jobs:
+			if float(job["at"]) <= _time:
+				rdue.append(job)
+			else:
+				rrest.append(job)
+		_rebar_jobs = rrest
+		for job in rdue:
+			_drop_rebar_job(job)
+
+
+## Asphalt rim: mark the road edge around a ground-level hole as cracked and
+## queue two short drop steps at 0.22 s and 0.34 s (inside 0.2-0.4 s).
+func _queue_asphalt_rim(center: Vector3, radius: float) -> void:
+	# Small and medium hits make the ring. A huge blast or nuke already clears
+	# the whole road, so it skips the extra rim debris (keeps blast/nuke cost flat).
+	if center.y > 1.8 or radius <= 0.0 or radius > 3.5:
 		return
-	var end := mini(_tint_queue.size(), _tint_cursor + TINT_PER_FRAME)
-	while _tint_cursor < end:
-		var job := _tint_queue[_tint_cursor]
-		_tint_cursor += 1
-		var gx := int(job.x)
-		var gy := int(job.y)
-		var gz := int(job.z)
-		var mat := cell_material(gx, gy, gz)
-		if mat == 0:
+	var reach := int(ceil(radius * 1.45 / CELL)) + 1
+	var cx := int(floor(center.x / CELL))
+	var cz := int(floor(center.z / CELL))
+	var cells: Array[Vector3i] = []
+	var gy := GROUND_TOP
+	for dz in range(-reach, reach + 1):
+		for dx in range(-reach, reach + 1):
+			var gx := cx + dx
+			var gz := cz + dz
+			if not in_bounds(gx, gy, gz) or _grid[_idx(gx, gy, gz)] != VoxelMaterials.ASPHALT:
+				continue
+			var d := Vector2(float(dx), float(dz)).length() * CELL
+			if d < radius * 0.72 or d > radius * 1.42:
+				continue
+			# Only cells that now touch air, so this is the hole rim.
+			var edge := cell_material(gx + 1, gy, gz) == 0 or cell_material(gx - 1, gy, gz) == 0 or cell_material(gx, gy, gz + 1) == 0 or cell_material(gx, gy, gz - 1) == 0
+			if not edge:
+				continue
+			cells.append(Vector3i(gx, gy, gz))
+			if cells.size() >= RIM_RING_MAX:
+				break
+		if cells.size() > 24:
+			break
+	if cells.is_empty():
+		return
+	var a: Array[Vector3i] = []
+	var b: Array[Vector3i] = []
+	for i in cells.size():
+		var cell := cells[i]
+		var ci := _idx(cell.x, cell.y, cell.z)
+		if int(_damage[ci]) == 0:
+			_damage[ci] = 1
+			_cracked_total += 1
+			if _tint_queue.size() < TINT_QUEUE_MAX:
+				_tint_queue.append(Vector4(cell.x, cell.y, cell.z, 1))
+		if i % 2 == 0:
+			a.append(cell)
+		else:
+			b.append(cell)
+	_rim_last_delay_ms = 280.0
+	_rim_jobs.append({"at": _time + 0.22, "cells": a})
+	if not b.is_empty():
+		_rim_jobs.append({"at": _time + 0.34, "cells": b})
+
+
+## Rebar hold ends: only the held cell lets go and falls as a small piece.
+## It does not ask for a new collapse box, so a few held cells cannot start a
+## second collapse wave through the building.
+func _drop_rebar_job(job: Dictionary) -> void:
+	var cell: Vector3i = job["cell"]
+	var mat := int(job.get("mat", 0))
+	if not in_bounds(cell.x, cell.y, cell.z):
+		return
+	if cell_material(cell.x, cell.y, cell.z) != mat:
+		return
+	var p := _cell_pos(cell.x, cell.y, cell.z)
+	var idx := _idx(cell.x, cell.y, cell.z)
+	_rebar_holds.erase(idx)
+	if _remove_cell(cell.x, cell.y, cell.z) == 0:
+		return
+	_rebar_dropped_total += 1
+	_mark_pending_raw()
+	destroyed_total += 1
+	cells_destroyed.emit(destroyed_total)
+	var positions: Array[Vector3] = [p]
+	var mats := PackedByteArray([mat])
+	cracks_broken.emit(positions, mats)
+	if not _quiet:
+		_check_barrels(positions)
+
+
+func _drop_rim_job(job: Dictionary) -> void:
+	var positions: Array[Vector3] = []
+	var mats := PackedByteArray()
+	for cell in job["cells"]:
+		var c: Vector3i = cell
+		if _grid[_idx(c.x, c.y, c.z)] != VoxelMaterials.ASPHALT:
 			continue
-		var base := VoxelMaterials.color_of(mat)
-		var factor := float(DAMAGE_TINT[mini(MAX_DAMAGE, int(job.w))])
-		tint_cell(gx, gy, gz, Color(base.r * factor, base.g * factor, base.b * factor))
-	if _tint_cursor >= _tint_queue.size():
-		_tint_queue.clear()
-		_tint_cursor = 0
+		var p := _cell_pos(c.x, c.y, c.z)
+		if _remove_cell(c.x, c.y, c.z) != 0:
+			positions.append(p)
+			mats.append(VoxelMaterials.ASPHALT)
+	if positions.is_empty():
+		return
+	_rim_dropped_total += positions.size()
+	_mark_pending_raw()
+	destroyed_total += positions.size()
+	cells_destroyed.emit(destroyed_total)
+	cracks_broken.emit(positions, mats)
+	if not _quiet:
+		region_destroyed.emit(_bounds_of(positions))
+	_check_barrels(positions)
+
+
+func rim_stats() -> Dictionary:
+	return {"dropped": _rim_dropped_total, "last_delay_ms": _rim_last_delay_ms, "jobs": _rim_jobs.size()}
+
+
+func rebar_stats() -> Dictionary:
+	return {
+		"held": _rebar_held_total,
+		"dropped": _rebar_dropped_total,
+		"pending": _rebar_holds.size(),
+		"region_solid": _rebar_region_solid,
+		"region_rebar": _rebar_region_rebar,
+		"region_cap": _rebar_region_cap,
+		"peak": _rebar_active_peak,
+		"scope_rebar": _rebar_window.size(),
+	}
+
+
+func crack_cost_stats() -> Dictionary:
+	return {
+		"steps": _crack_steps,
+		"usec_total": _crack_usec_total,
+		"usec_max": _crack_usec_max,
+		"blocked_mat": _crack_blocked_mat,
+		"removed": _crack_removed.size(),
+	}
+
+
+func load_stats() -> Dictionary:
+	var out := _load_last.duplicate()
+	out["usec"] = _load_last_usec
+	out["usec_total"] = _load_usec_total
+	out["usec_max"] = _load_usec_max
+	out["passes"] = _load_passes
+	out["total_base_lost"] = _load_base_total
+	out["total_both_ends"] = _load_both_total
+	out["total_sagging"] = _load_sag_total
+	return out
+
+
+func glass_last_carve() -> int:
+	return _glass_last_carve
+
+
+func _physics_process(_delta: float) -> void:
+	if _cracks.is_empty():
+		return
+	_crack_clock += 1
+	if _crack_clock % CRACK_TICK_FRAMES != 0:
+		return
+	FrameProfiler.enter("physics_script")
+	_crack_step()
+	FrameProfiler.leave()
 
 
 # --- generation helpers ------------------------------------------------------
@@ -214,11 +545,11 @@ func _build_chunks() -> void:
 
 
 func _chunk_at(gx: int, gz: int) -> VoxelChunk:
-	var cx := gx / CHUNK_SIZE.x
-	var cz := gz / CHUNK_SIZE.z
+	var cx := gx >> 6
+	var cz := gz >> 6
 	if cx < 0 or cz < 0 or cx >= CHUNK_COUNT.x or cz >= CHUNK_COUNT.y:
 		return null
-	return chunks[cz * CHUNK_COUNT.x + cx]
+	return chunks[(cz << 2) + cx]
 
 
 # --- cell queries ------------------------------------------------------------
@@ -264,9 +595,9 @@ func is_supported_cell(gx: int, gy: int, gz: int) -> bool:
 	if raw == UNKNOWN:
 		return false
 	var value := float(raw) + _strain[i]
-	var span := float(SPAN.get(mat, 4))
+	var span: float = SPAN_BY_ID[mat] if mat >= 0 and mat < SPAN_BY_ID.size() else 4.0
 	var dmg := int(_damage[i])
-	if dmg > 0 and (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD):
+	if dmg > 0 and (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD or mat == VoxelMaterials.BRICK or mat == VoxelMaterials.ASPHALT):
 		span *= float(DAMAGE_SPAN[dmg])
 	if float(value) > span:
 		return false
@@ -354,20 +685,20 @@ func _rebuild_support() -> void:
 ## Recomputes support inside a cell box, seeded from the supported cells that
 ## surround the box and from any ground cells inside it.
 func _update_support(box_min: Vector3i, box_max: Vector3i) -> void:
+	FrameProfiler.enter("cb_seed")
 	var queue: Array[int] = []
+	var xs := WORLD_CELLS.x
+	var layer := xs * WORLD_CELLS.y
+	# Piece 16: one pass over the box resets solid cells and seeds boundary
+	# cells. Seed reads only look outside the box, so merging the old reset pass
+	# and seed pass gives the same support values in half the loops.
 	for gz in range(box_min.z, box_max.z + 1):
 		for gy in range(box_min.y, box_max.y + 1):
 			for gx in range(box_min.x, box_max.x + 1):
-				var i := _idx(gx, gy, gz)
-				if _grid[i] != 0:
-					_support[i] = UNKNOWN
-
-	for gz in range(box_min.z, box_max.z + 1):
-		for gy in range(box_min.y, box_max.y + 1):
-			for gx in range(box_min.x, box_max.x + 1):
-				var i := _idx(gx, gy, gz)
+				var i := gx + xs * (gy + WORLD_CELLS.y * gz)
 				if _grid[i] == 0:
 					continue
+				_support[i] = UNKNOWN
 				if gy <= GROUND_TOP:
 					_support[i] = 0
 					queue.append(i)
@@ -375,7 +706,7 @@ func _update_support(box_min: Vector3i, box_max: Vector3i) -> void:
 				var best := UNKNOWN
 				# A cell standing on a supported cell starts a new column.
 				if gy == box_min.y and gy > 0:
-					var below := i - WORLD_CELLS.x
+					var below := i - xs
 					if _grid[below] != 0 and _support[below] < UNKNOWN:
 						best = _support[below] if _grid[below] == _grid[i] else 0
 				# Side cells of the box: one extra step.
@@ -383,25 +714,28 @@ func _update_support(box_min: Vector3i, box_max: Vector3i) -> void:
 					var west := i - 1
 					if _grid[west] != 0 and _support[west] < UNKNOWN:
 						best = mini(best, _support[west] + 1)
-				if gx == box_max.x and gx + 1 < WORLD_CELLS.x:
+				if gx == box_max.x and gx + 1 < xs:
 					var east := i + 1
 					if _grid[east] != 0 and _support[east] < UNKNOWN:
 						best = mini(best, _support[east] + 1)
 				if gz == box_min.z and gz > 0:
-					var north := i - WORLD_CELLS.x * WORLD_CELLS.y
+					var north := i - layer
 					if _grid[north] != 0 and _support[north] < UNKNOWN:
 						best = mini(best, _support[north] + 1)
 				if gz == box_max.z and gz + 1 < WORLD_CELLS.z:
-					var south := i + WORLD_CELLS.x * WORLD_CELLS.y
+					var south := i + layer
 					if _grid[south] != 0 and _support[south] < UNKNOWN:
 						best = mini(best, _support[south] + 1)
 				if best <= MAX_SUPPORT:
 					_support[i] = best
 					queue.append(i)
+	FrameProfiler.leave()
 	# The wave must reach sideways into the walls, but not flood the whole
 	# block: a few metres around the box is enough to carry the span.
+	FrameProfiler.enter("cb_relax")
 	_relax(queue, Vector3i(maxi(0, box_min.x - 6), maxi(0, box_min.y - 6), maxi(0, box_min.z - 6)),
 		Vector3i(mini(WORLD_CELLS.x - 1, box_max.x + 6), mini(WORLD_CELLS.y - 1, box_max.y + 6), mini(WORLD_CELLS.z - 1, box_max.z + 6)))
+	FrameProfiler.leave()
 
 
 func _relax(queue: Array[int], low := Vector3i(-1, -1, -1), high := Vector3i(-1, -1, -1)) -> void:
@@ -460,42 +794,328 @@ func _relax(queue: Array[int], low := Vector3i(-1, -1, -1), high := Vector3i(-1,
 
 # --- destruction -------------------------------------------------------------
 
-## Carves a sphere out of the grid. Returns {positions, materials, count}.
-func destroy_sphere(center: Vector3, radius: float) -> Dictionary:
+## Piece 16: scans the blast ball chunk by chunk and writes its removed cells
+## into the world grid. Whole chunks outside the ball are skipped, each solid
+## row bit mask skips air rows without a square root, and a cheap cell multiply
+## makes the ragged edge instead of an RNG call per solid cell.
+## Piece 17: the sphere row range is computed once per (z, y) layer and shared
+## by the chunks in that row; chunks outside the x chord are not visited, a row
+## is rejected by its nearest chunk cell before the square root, and the exact
+## row/block masks keep the limits tight. List entries pack the local cell
+## index with the cell damage level in bits 18-19.
+func _scan_slice(center: Vector3, reach: float, gz_begin: int, gz_end: int,
+		limit_sq: PackedFloat32Array, limit_hi: PackedFloat32Array,
+		limit_core: PackedFloat32Array, mask_lim_sq: PackedFloat32Array,
+		mask_lim0_sq: PackedFloat32Array, mat_min_each: PackedFloat32Array) -> Dictionary:
 	var positions: Array[Vector3] = []
 	var materials := PackedByteArray()
-	var reach := radius * 1.4
+	var raw_pending := _raw_pending
+	var lists: Array = []
+	var n_chunks := chunks.size()
+	lists.resize(n_chunks)
+	var center_x := center.x
+	var center_y := center.y
+	var center_z := center.z
+	var reach_sq := reach * reach
 	var min_y := maxi(0, int(floor((center.y - reach) / CELL)))
 	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + reach) / CELL)))
+	var layer := WORLD_CELLS.x * WORLD_CELLS.y
+	var above := 0
+	var cell_size := CELL
+	var half_cell := cell_size * 0.5
+	var grid := _grid
+	var damage := _damage
+	var cw := CHUNK_COUNT.x
+	var min_cx := clampi(int(floor((center_x - reach) / (64.0 * cell_size))), 0, cw - 1)
+	var max_cx := clampi(int(floor((center_x + reach) / (64.0 * cell_size))), 0, cw - 1)
+	var min_cz := gz_begin >> 6
+	var max_cz := gz_end >> 6
+	# Piece 17: clean rows carve by material x-range from 64-bit row bitsets:
+	# a cell goes for sure inside the worst-case roll radius, and only the thin
+	# fringe ring needs the distance and hash roll test. Rows that already hold
+	# damaged cells use the exact per-cell path so damage limits stay exact.
+	for cz in range(min_cz, max_cz + 1):
+		var z0c := cz << 6
+		var lz_lo := maxi(gz_begin - z0c, 0)
+		var lz_hi := mini(gz_end - z0c, 63)
+		for cx in range(min_cx, max_cx + 1):
+			var cidx := cz * cw + cx
+			var chunk = chunks[cidx]
+			var solid_rows: PackedInt64Array = chunk._solid_rows
+			var row_mats: PackedInt32Array = chunk._row_mats
+			var row_dmg: PackedByteArray = chunk._row_dmg
+			var row_bits: PackedInt64Array = chunk._row_bits
+			var x0c := cx << 6
+			var x_world := (x0c + 0.5) * cell_size - center_x
+			var xbase := x0c * cell_size + half_cell
+			var xchunk_lo := (x0c + 0.5) * cell_size
+			var xchunk_hi := (x0c + 63.5) * cell_size
+			var nx := center_x
+			if nx < xchunk_lo:
+				nx = xchunk_lo
+			elif nx > xchunk_hi:
+				nx = xchunk_hi
+			var dx_chunk := nx - center_x
+			var dx_chunk_sq := dx_chunk * dx_chunk
+			for lz in range(lz_lo, lz_hi + 1):
+				var srow: int = solid_rows[lz]
+				if srow == 0:
+					continue
+				var gz := z0c + lz
+				var dz := (gz + 0.5) * cell_size - center_z
+				var left_z := reach_sq - dz * dz
+				if left_z <= 0.0:
+					continue
+				var yspan := sqrt(left_z)
+				var ly_lo := maxi(min_y, int(floor((center_y - yspan) * 2.0)))
+				var ly_hi := mini(max_y, int(ceil((center_y + yspan) * 2.0)))
+				var lz_row := lz * 48
+				var zpos := (gz + 0.5) * cell_size
+				var z_layer := layer * gz
+				var row_base_z := lz * 3072
+				for ly in range(ly_lo, ly_hi + 1):
+					if (srow & (1 << ly)) == 0:
+						continue
+					var dy := (ly + 0.5) * cell_size - center_y
+					var dyz := dy * dy + dz * dz
+					var half_sq := reach_sq - dyz
+					if half_sq <= 0.0 or dx_chunk_sq > half_sq:
+						continue
+					var row := ly + lz_row
+					var rm: int = row_mats[row]
+					if rm == 0:
+						continue
+					var rdmg: int = row_dmg[row]
+					var rlim: float = mask_lim0_sq[rm] if rdmg == 0 else mask_lim_sq[rm]
+					if rlim - dyz <= 0.0:
+						continue
+					var ypos := (ly + 0.5) * cell_size
+					var over_ground := ly > GROUND_TOP
+					var grid_base := x0c + (ly << 8) + z_layer
+					var row_base := (ly << 6) + row_base_z
+					var list = lists[cidx]
+					var row_removed := 0
+					if rdmg == 0:
+						var mmask := rm
+						while mmask != 0:
+							var mbit := mmask & -mmask
+							var m: int = VoxelChunk.BIT_POS[mbit]
+							mmask &= mmask - 1
+							var hi_sq: float = limit_hi[m * 3]
+							if dyz > hi_sq:
+								continue
+							var bidx := m * 3072 + row
+							var bits: int = row_bits[bidx]
+							if bits == 0:
+								continue
+							var hi_half := sqrt(hi_sq - dyz) + 0.000001
+							var ha := int(ceil((center_x - hi_half) * 2.0 - 0.5)) - x0c
+							var hb := int(floor((center_x + hi_half) * 2.0 - 0.5)) - x0c
+							if ha < 0:
+								ha = 0
+							if hb > 63:
+								hb = 63
+							if ha > hb:
+								continue
+							var hi_hi := -1 if hb >= 63 else (1 << (hb + 1)) - 1
+							var hi_mask := hi_hi & ~((1 << ha) - 1)
+							var cand: int = bits & hi_mask
+							if cand == 0:
+								continue
+							var removed := 0
+							var core_sq: float = mat_min_each[m]
+							if dyz <= core_sq:
+								var ch := sqrt(core_sq - dyz) - 0.000001
+								var ca := int(ceil((center_x - ch) * 2.0 - 0.5)) - x0c
+								var cb := int(floor((center_x + ch) * 2.0 - 0.5)) - x0c
+								if ca < 0:
+									ca = 0
+								if cb > 63:
+									cb = 63
+								if ca <= cb:
+									var c_hi := -1 if cb >= 63 else (1 << (cb + 1)) - 1
+									removed = cand & c_hi & ~((1 << ca) - 1)
+									cand &= ~removed
+							if cand != 0:
+								var l2: float = limit_sq[m * 3]
+								while cand != 0:
+									var lb := cand & -cand
+									var lx: int = BIT_INDEX[lb]
+									cand &= cand - 1
+									var dx := x_world + lx * cell_size
+									var d2 := dx * dx + dyz
+									if d2 <= core_sq:
+										removed |= lb
+									elif d2 <= hi_sq:
+										var widx := grid_base + lx
+										var roll := 0.85 + 0.30 * float((widx * 2654435761) & 4095) * 0.000244140625
+										if d2 <= l2 * roll * roll:
+											removed |= lb
+							if removed == 0:
+								continue
+							row_bits[bidx] = bits & ~removed
+							if list == null:
+								list = PackedInt32Array()
+								lists[cidx] = list
+							var rbits := removed
+							while rbits != 0:
+								var lb := rbits & -rbits
+								var lx: int = BIT_INDEX[lb]
+								rbits &= rbits - 1
+								var widx := grid_base + lx
+								grid[widx] = 0
+								damage[widx] = 0
+								raw_pending.append(widx)
+								positions.append(Vector3(xbase + lx * cell_size, ypos, zpos))
+								materials.append(m)
+								list.append(lx + row_base)
+								row_removed += 1
+					else:
+						# Row with damaged cells: exact per-cell test on the row chord.
+						var left := rlim - dyz
+						if left > half_sq:
+							left = half_sq
+						if dx_chunk_sq > left:
+							continue
+						var half := sqrt(left)
+						var lo := maxi(x0c, int(floor((center_x - half) * 2.0)))
+						var hi := mini(x0c + 63, int(ceil((center_x + half) * 2.0)))
+						if lo > hi:
+							continue
+						var lx := lo & 63
+						var lx_end := hi & 63
+						var widx := grid_base + lx
+						var px := (x0c + lx) * cell_size + half_cell
+						while lx <= lx_end:
+							var mat: int = grid[widx]
+							if mat != 0:
+								var dlvl := int(damage[widx])
+								var dx := x_world + lx * cell_size
+								var d2 := dx * dx + dyz
+								var lmi := mat * 3 + dlvl
+								if d2 <= limit_hi[lmi]:
+									var breaks := d2 <= limit_core[lmi]
+									if not breaks:
+										var l2v: float = limit_sq[lmi]
+										var roll := 0.85 + 0.30 * float((widx * 2654435761) & 4095) * 0.000244140625
+										breaks = d2 <= l2v * roll * roll
+									if breaks:
+										if list == null:
+											list = PackedInt32Array()
+											lists[cidx] = list
+										grid[widx] = 0
+										damage[widx] = 0
+										raw_pending.append(widx)
+										var bmat := mat * 3072 + row
+										row_bits[bmat] = row_bits[bmat] & ~(1 << lx)
+										positions.append(Vector3(px, ypos, zpos))
+										materials.append(mat)
+										list.append(lx + row_base + (dlvl << 18))
+										row_removed += 1
+							lx += 1
+							widx += 1
+							px += cell_size
+					if over_ground:
+						above += row_removed
+			chunk._row_bits = row_bits
+	return {"positions": positions, "materials": materials, "lists": lists, "above": above}
+
+
+## Carves a sphere out of the grid. Returns {positions, materials, count}.
+func destroy_sphere(center: Vector3, radius: float) -> Dictionary:
+	var reach := radius * 1.4
 	var min_z := maxi(0, int(floor((center.z - reach) / CELL)))
 	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + reach) / CELL)))
-	var xs := WORLD_CELLS.x
-	var layer := xs * WORLD_CELLS.y
 
-	# Only the cells inside the ball are scanned (the row width comes from the
-	# radius), and the grid is read directly. A big blast has to stay cheap.
-	for gz in range(min_z, max_z + 1):
-		var dz := (gz + 0.5) * CELL - center.z
-		for gy in range(min_y, max_y + 1):
-			var dy := (gy + 0.5) * CELL - center.y
-			var left := reach * reach - dy * dy - dz * dz
-			if left <= 0.0:
-				continue
-			var half := sqrt(left)
-			var lo := maxi(0, int(floor((center.x - half) / CELL)))
-			var hi := mini(xs - 1, int(ceil((center.x + half) / CELL)))
-			var idx := lo + xs * gy + layer * gz
-			for gx in range(lo, hi + 1):
-				var mat := _grid[idx]
-				var dmg := int(_damage[idx])
-				idx += 1
-				if mat == 0:
-					continue
-				var dist := Vector3((gx + 0.5) * CELL, (gy + 0.5) * CELL, (gz + 0.5) * CELL).distance_to(center)
-				var limit := radius * VoxelMaterials.resistance(mat) * _damage_factor(dmg)
-				if dist > limit * (0.86 + 0.28 * _rng.randf()):
-					continue
-				_take_cell(gx, gy, gz, positions, materials)
+	# Piece 15: the ball scan reads solid blocks directly, writes removals in
+	# place (no shared PackedByteArray copy) and clears chunks in one bulk pass.
+	# FX setup is warmed at load, so nothing per blast lives in this path.
+	FrameProfiler.enter("carve")
+	FrameProfiler.enter("carve_scan")
+	# Piece 17: the limit tables depend only on the radius, so a repeated blast
+	# of the same size (rockets, C4, the bench case) reuses them.
+	var table_key := int(round(radius * 1000.0))
+	var tables: Dictionary = _blast_tables.get(table_key, {})
+	if tables.is_empty():
+		var limit_sq := PackedFloat32Array()
+		limit_sq.resize(VoxelMaterials.COUNT * 3)
+		var mat_max := PackedFloat32Array()
+		mat_max.resize(VoxelMaterials.COUNT)
+		for mat_i in range(1, VoxelMaterials.COUNT):
+			var mat_r := radius * float(VoxelMaterials.RESISTANCE[mat_i])
+			var best := 0.0
+			for dmg_i in 3:
+				var lim := mat_r * (1.0 + float(DAMAGE_BLAST[dmg_i]))
+				var l2 := lim * lim
+				limit_sq[mat_i * 3 + dmg_i] = l2
+				if l2 > best:
+					best = l2
+			mat_max[mat_i] = best
+		var mat_min := PackedFloat32Array()
+		mat_min.resize(VoxelMaterials.COUNT)
+		var limit_hi := PackedFloat32Array()
+		var limit_core := PackedFloat32Array()
+		limit_hi.resize(VoxelMaterials.COUNT * 3)
+		limit_core.resize(VoxelMaterials.COUNT * 3)
+		var mat_min_each := PackedFloat32Array()
+		mat_min_each.resize(VoxelMaterials.COUNT)
+		for mat_i in range(1, VoxelMaterials.COUNT):
+			var lo_lim := limit_sq[mat_i * 3]
+			for dmg_i in range(1, 3):
+				lo_lim = minf(lo_lim, limit_sq[mat_i * 3 + dmg_i])
+			mat_min[mat_i] = lo_lim * 0.7225
+			mat_min_each[mat_i] = lo_lim * 0.7225
+			for dmg_i in 3:
+				limit_hi[mat_i * 3 + dmg_i] = limit_sq[mat_i * 3 + dmg_i] * 1.3225
+				limit_core[mat_i * 3 + dmg_i] = limit_sq[mat_i * 3 + dmg_i] * 0.7225
+		var mat_d0 := PackedFloat32Array()
+		mat_d0.resize(VoxelMaterials.COUNT)
+		for mat_i in range(1, VoxelMaterials.COUNT):
+			mat_d0[mat_i] = limit_sq[mat_i * 3]
+		var mask_lim_sq := PackedFloat32Array()
+		var mask_lim0_sq := PackedFloat32Array()
+		mask_lim_sq.resize(128)
+		mask_lim0_sq.resize(128)
+		for mask_i in range(1, 128):
+			var best := 0.0
+			var best0 := 0.0
+			for mat_i in range(1, VoxelMaterials.COUNT):
+				if (mask_i & (1 << mat_i)) != 0:
+					if mat_max[mat_i] > best:
+						best = mat_max[mat_i]
+					if mat_d0[mat_i] > best0:
+						best0 = mat_d0[mat_i]
+			mask_lim_sq[mask_i] = best * 1.3225
+			mask_lim0_sq[mask_i] = best0 * 1.3225
+		tables = {
+			"limit": limit_sq, "mask_lim": mask_lim_sq, "mask_lim0": mask_lim0_sq,
+			"limit_hi": limit_hi, "limit_core": limit_core, "mat_min": mat_min_each,
+		}
+		_blast_tables[table_key] = tables
+	var limit_sq: PackedFloat32Array = tables["limit"]
+	var mask_lim_sq: PackedFloat32Array = tables["mask_lim"]
+	var mask_lim0_sq: PackedFloat32Array = tables["mask_lim0"]
+	var limit_hi: PackedFloat32Array = tables["limit_hi"]
+	var limit_core: PackedFloat32Array = tables["limit_core"]
+	var mat_min_each: PackedFloat32Array = tables["mat_min"]
+	var res: Dictionary = _scan_slice(center, reach, min_z, max_z, limit_sq, limit_hi, limit_core, mask_lim_sq, mask_lim0_sq, mat_min_each)
+	var positions: Array[Vector3] = res["positions"]
+	var materials: PackedByteArray = res["materials"]
+	var lists: Array = res["lists"]
+	_destroyed_above += int(res["above"])
+	_glass_last_carve = 0
+	for mat_i in materials:
+		if int(mat_i) == VoxelMaterials.GLASS:
+			_glass_last_carve += 1
+	FrameProfiler.leave()
+	FrameProfiler.enter("carve_bulk")
+	for ci in chunks.size():
+		var list = lists[ci]
+		if list != null and not (list as PackedInt32Array).is_empty():
+			chunks[ci].remove_cells_bulk(list)
+	FrameProfiler.leave()
+	FrameProfiler.leave()
+	_queue_asphalt_rim(center, radius)
 
 	return _result(positions, materials)
 
@@ -514,6 +1134,7 @@ func destroy_sphere_hard(center: Vector3, radius: float, budget := 4000) -> Dict
 	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + radius) / CELL)))
 	var xs := WORLD_CELLS.x
 	var layer := xs * WORLD_CELLS.y
+	FrameProfiler.enter("carve")
 	for gz in range(min_z, max_z + 1):
 		if positions.size() >= budget:
 			break
@@ -542,7 +1163,8 @@ func destroy_sphere_hard(center: Vector3, radius: float, budget := 4000) -> Dict
 				if px * px + py * py + pz * pz > radius_sq:
 					continue
 				_take_cell(gx, gy, gz, positions, materials)
-	return _result(positions, materials)
+	FrameProfiler.leave()
+	return _result(positions, materials, true)
 
 
 ## Removes a ring of cells between two radii. The nuke sends its shock out in
@@ -559,6 +1181,7 @@ func destroy_shell(center: Vector3, inner: float, outer: float, budget := 700, i
 	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + outer) / CELL)))
 	var xs := WORLD_CELLS.x
 	var layer := xs * WORLD_CELLS.y
+	FrameProfiler.enter("carve")
 	for gz in range(min_z, max_z + 1):
 		if positions.size() >= budget:
 			break
@@ -594,7 +1217,8 @@ func destroy_shell(center: Vector3, inner: float, outer: float, budget := 700, i
 				if dist_sq > limit * limit:
 					continue
 				_take_cell(gx, gy, gz, positions, materials)
-	return _result(positions, materials)
+	FrameProfiler.leave()
+	return _result(positions, materials, true)
 
 
 ## Breaks a wide, shallow face (sonic gun) and shatters glass in a ball.
@@ -611,6 +1235,7 @@ func destroy_disc(center: Vector3, normal: Vector3, radius: float, depth: float,
 	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + reach) / CELL)))
 	var glass_sq := glass_radius * glass_radius
 
+	FrameProfiler.enter("carve")
 	for gz in range(min_z, max_z + 1):
 		for gy in range(min_y, max_y + 1):
 			for gx in range(min_x, max_x + 1):
@@ -630,6 +1255,7 @@ func destroy_disc(center: Vector3, normal: Vector3, radius: float, depth: float,
 				if off.length_squared() > limit * limit:
 					continue
 				_take_cell(gx, gy, gz, positions, materials)
+	FrameProfiler.leave()
 	return _result(positions, materials)
 
 
@@ -655,6 +1281,7 @@ func destroy_impact(center: Vector3, normal: Vector3, radius: float, depth: floa
 	var crack_root := maxf(radius * 1.05, 0.01)
 	var crack_tip := radius * 2.1
 
+	FrameProfiler.enter("carve")
 	for gz in range(min_z, max_z + 1):
 		for gy in range(min_y, max_y + 1):
 			for gx in range(min_x, max_x + 1):
@@ -682,6 +1309,7 @@ func destroy_impact(center: Vector3, normal: Vector3, radius: float, depth: floa
 							break
 				if take:
 					_take_cell(gx, gy, gz, positions, materials)
+	FrameProfiler.leave()
 	return _result(positions, materials)
 
 
@@ -701,6 +1329,7 @@ func destroy_box(box: AABB, budget := 4000) -> Dictionary:
 	var max_z := mini(WORLD_CELLS.z - 1, int(floor((box.position.z + box.size.z) / CELL)))
 	var xs := WORLD_CELLS.x
 	var layer := xs * WORLD_CELLS.y
+	FrameProfiler.enter("carve")
 	for gz in range(min_z, max_z + 1):
 		if positions.size() >= budget:
 			break
@@ -714,6 +1343,7 @@ func destroy_box(box: AABB, budget := 4000) -> Dictionary:
 				if _grid[idx] != 0:
 					_take_cell(gx, gy, gz, positions, materials)
 				idx += 1
+	FrameProfiler.leave()
 	return _result(positions, materials)
 
 
@@ -739,6 +1369,7 @@ func destroy_lines(center: Vector3, directions: Array[Vector3], length: float, r
 	var radius_sq := radius * radius
 	var glass_sq := glass_radius * glass_radius
 
+	FrameProfiler.enter("carve")
 	for gz in range(min_z, max_z + 1):
 		if positions.size() >= budget:
 			break
@@ -766,12 +1397,14 @@ func destroy_lines(center: Vector3, directions: Array[Vector3], length: float, r
 						break
 				if take:
 					_take_cell(gx, gy, gz, positions, materials)
+	FrameProfiler.leave()
 	return _result(positions, materials)
 
 
 ## Recomputes support near a box, takes the cells that now hang too far and
 ## returns them grouped as falling chunks. Used by the collapse manager.
 func collapse_box(box: AABB, max_cells: int) -> Dictionary:
+	FrameProfiler.enter("carve")
 	var box_min := Vector3i(
 		maxi(0, int(floor(box.position.x / CELL)) - 1),
 		maxi(0, int(floor(box.position.y / CELL)) - 1),
@@ -783,61 +1416,255 @@ func collapse_box(box: AABB, max_cells: int) -> Dictionary:
 		mini(WORLD_CELLS.z - 1, int(ceil((box.position.z + box.size.z) / CELL)) + 1)
 	)
 	var pass_start := Time.get_ticks_usec()
+	FrameProfiler.enter("cb_support")
 	_update_support(box_min, box_max)
 	last_support_usec = Time.get_ticks_usec() - pass_start
+	FrameProfiler.leave()
 
 	# Take the worst cells first: the heaviest, longest hang goes before the
 	# edges do. A floor with a hole in the middle sags from the middle out, so
 	# the rest of it is still hanging when the first batch falls. Severity goes
 	# into eight buckets, because a sort of thousands of cells costs more than
 	# the whole collapse pass should.
-	var buckets: Array = []
+	FrameProfiler.enter("cb_collect")
+	# Piece 12: the collect pass walks the whole box for every collapse release.
+	# Keep the arrays local, precompute the solid load above each column once,
+	# inline the support test and store only the grid index per bucket. The old
+	# path called is_supported_cell, _load_above, _support_sides and built a
+	# Vector3i/Vector/dictionary for every unsupported cell.
+	var grid := _grid
+	var support := _support
+	var strain := _strain
+	var dmg_arr := _damage
+	var xs := WORLD_CELLS.x
+	var ys := WORLD_CELLS.y
+	var layer := xs * ys
+	var bw := box_max.x - box_min.x + 1
+	var bh := box_max.y - box_min.y + 1
+	var bd := box_max.z - box_min.z + 1
+	# Piece 19: cheap load pass on the same affected box only. It counts the
+	# solid load above each cell and how the column is carried, then the collect
+	# pass below reads these numbers. Timed as its own step for the reports.
+	var load_started := Time.get_ticks_usec()
+	FrameProfiler.enter("cb_load")
+	var loads := PackedInt32Array()
+	loads.resize(bw * bh * bd)
+	var region_solid := 0
+	var region_rebar := 0
+	var rebar_cells := PackedInt32Array()
+	for gz in range(box_min.z, box_max.z + 1):
+		for gx in range(box_min.x, box_max.x + 1):
+			var above := 0
+			var col := ((gz - box_min.z) * bw + (gx - box_min.x)) * bh
+			for gy in range(ys - 1, box_min.y - 1, -1):
+				var i := gx + xs * (gy + ys * gz)
+				var ly := gy - box_min.y
+				if ly < bh:
+					loads[col + ly] = above
+					var cell_mat := int(grid[i])
+					if cell_mat != 0:
+						region_solid += 1
+						if gy > GROUND_TOP and (cell_mat == VoxelMaterials.CONCRETE or cell_mat == VoxelMaterials.BRICK):
+							region_rebar += 1
+							rebar_cells.append(i)
+				if grid[i] != 0:
+					above += 1
+	_load_last_usec = Time.get_ticks_usec() - load_started
+	FrameProfiler.leave()
+	# Piece 20/23/24: the rebar hold limit scales with the affected region's
+	# rebar volume (half the unique rebar cells in the rolling window, minimum
+	# 6). At the 10 Hz sweep the window is reset to the cells of the latest
+	# pass (old region cells drop at once), so the cap follows the current
+	# region instead of holding a big region's high cap into a small box.
+	if _rebar_window_sweep_at < 0.0 or _time - _rebar_window_sweep_at >= 0.10:
+		# Reset the window to the cells of the latest pass: older regions drop
+		# at once, so a big region cannot leave a high cap into a small box.
+		_rebar_window_sweep_at = _time
+		_rebar_window.clear()
+	for ri in rebar_cells:
+		_rebar_window[ri] = true
+	_rebar_region_solid = region_solid
+	_rebar_region_rebar = region_rebar
+	_rebar_region_cap = maxi(REBAR_REGION_MIN, int(round(float(_rebar_window.size()) * REBAR_SCOPE_FRACTION)))
+	var load_base_lost := 0
+	var load_both_ends := 0
+	var load_sagging := 0
+	var load_supported_span := 0
+	var rebar_this_pass := 0
+	var buckets := []
 	for _i in 8:
 		buckets.append([])
-	for gz in range(box_min.z, box_max.z + 1):
-		for gy in range(box_min.y, box_max.y + 1):
-			for gx in range(box_min.x, box_max.x + 1):
-				var mat := cell_material(gx, gy, gz)
+	for lz in bd:
+		var gz := box_min.z + lz
+		for ly in bh:
+			var gy := box_min.y + ly
+			var row := layer * gz + xs * gy
+			for lx in bw:
+				var gx := box_min.x + lx
+				var i := row + gx
+				var mat := int(grid[i])
 				if mat == 0:
 					continue
-				if is_supported_cell(gx, gy, gz):
+				var raw := int(support[i])
+				var unsupported := false
+				var overloaded := false
+				var dmg := int(dmg_arr[i])
+				# Piece 21: a badly cracked cell gives way in the normal collapse
+				# decision. Crack fronts only mark; this pass makes the body.
+				if dmg >= MAX_DAMAGE and mat != VoxelMaterials.METAL and mat != VoxelMaterials.ASPHALT:
+					unsupported = true
+				if unsupported:
+					overloaded = true
+				elif raw == UNKNOWN:
+					unsupported = true
+					overloaded = true
+				else:
+					var value := float(raw) + float(strain[i])
+					var span: float = SPAN_BY_ID[mat] if mat < SPAN_BY_ID.size() else 4.0
+					if dmg > 0 and (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD or mat == VoxelMaterials.BRICK or mat == VoxelMaterials.ASPHALT):
+						span *= float(DAMAGE_SPAN[dmg])
+					if value > span:
+						unsupported = true
+						overloaded = true
+					elif value > span * 0.55 and (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD):
+						overloaded = true
+						load_sagging += 1
+						var load_v := loads[((lz * bw + lx) * bh) + ly]
+						var cap := span * (1.0 - minf(0.45, float(load_v) / (span * 4.0)))
+						if value > cap:
+							unsupported = true
+						elif value > span * 0.9:
+							var near_sides := 0
+							if gx > 0 and grid[i - 1] != 0 and int(support[i - 1]) < raw:
+								near_sides += 1
+							if gx + 1 < xs and grid[i + 1] != 0 and int(support[i + 1]) < raw:
+								near_sides += 1
+							if gz > 0 and grid[i - layer] != 0 and int(support[i - layer]) < raw:
+								near_sides += 1
+							if gz + 1 < WORLD_CELLS.z and grid[i + layer] != 0 and int(support[i + layer]) < raw:
+								near_sides += 1
+							if near_sides <= 1:
+								unsupported = true
+				# Load pass rules, applied only to cells that already bend or
+				# hang (or lost the support below). A sound thin wall stays up.
+				if overloaded:
+					# Only a cell with no support at all, or already over 90% of its
+					# span, is forced down by the load pass. Cells that only bend
+					# are counted and left to the normal sag rule.
+					var force_load: bool = raw == UNKNOWN
+					if not force_load:
+						var span_lim: float = SPAN_BY_ID[mat] if mat < SPAN_BY_ID.size() else 4.0
+						force_load = float(raw) + float(strain[i]) > span_lim * 0.90
+					# 1. A column that lost its base drops.
+					if gy > GROUND_TOP and grid[i - xs] == 0:
+						load_base_lost += 1
+						# A column-like cell (solid above, solid on both horizontal
+						# axes) with air below has lost its base and must drop. A
+						# one-cell wall or a horizontal slab does not match.
+						if gy + 1 < WORLD_CELLS.y and grid[i + xs] != 0:
+							var solid_n := 0
+							if gx > 0 and grid[i - 1] != 0:
+								solid_n += 1
+							if gx + 1 < xs and grid[i + 1] != 0:
+								solid_n += 1
+							if gz > 0 and grid[i - layer] != 0:
+								solid_n += 1
+							if gz + 1 < WORLD_CELLS.z and grid[i + layer] != 0:
+								solid_n += 1
+							if solid_n >= 3:
+								force_load = true
+						if force_load:
+							unsupported = true
+					# 2. A span with both opposite ends open drops whole. Only a
+					# thin horizontal slab or beam (air above and below), never a
+					# vertical wall face.
+					var slab_like: bool = gy > 0 and gy + 1 < WORLD_CELLS.y and grid[i + xs] == 0 and grid[i - xs] == 0
+					if slab_like and (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD or mat == VoxelMaterials.BRICK):
+						var both_x: bool = gx > 0 and gx + 1 < xs and (grid[i - 1] == 0 or int(support[i - 1]) == UNKNOWN) and (grid[i + 1] == 0 or int(support[i + 1]) == UNKNOWN)
+						var both_z: bool = gz > 0 and gz + 1 < WORLD_CELLS.z and (grid[i - layer] == 0 or int(support[i - layer]) == UNKNOWN) and (grid[i + layer] == 0 or int(support[i + layer]) == UNKNOWN)
+						if both_x or both_z:
+							load_both_ends += 1
+							if force_load:
+								unsupported = true
+				if not unsupported:
 					continue
-				var hang := support_at_cell(gx, gy, gz)
+				# 3. Concrete and brick keep a few rebar cells hanging. They stay
+				# for 0.14-0.20 s, then a reaction job asks for a new collapse pass.
+				if (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.BRICK) and gy > GROUND_TOP and rebar_this_pass < REBAR_PER_PASS and _rebar_holds.size() < _rebar_region_cap:
+					if _rebar_holds.has(i):
+						if _time < float(_rebar_holds[i]):
+							continue
+						_rebar_holds.erase(i)
+						_rebar_dropped_total += 1
+					else:
+						var until_t := _time + REBAR_MIN_S + REBAR_STEP_S * float(rebar_this_pass)
+						_rebar_holds[i] = until_t
+						_rebar_jobs.append({"at": until_t, "cell": Vector3i(gx, gy, gz), "mat": mat})
+						_rebar_held_total += 1
+						_rebar_active_peak = maxi(_rebar_active_peak, _rebar_holds.size())
+						rebar_this_pass += 1
+						continue
+				var hang := raw
 				if hang == UNKNOWN:
 					hang = MAX_SUPPORT
-				var load := _load_above(gx, gy, gz)
-				var sides := _support_sides(gx, gy, gz)
-				var severity := hang * 2 + load * 3 + (0 if sides >= 2 else 18)
+				var sides := 0
+				if raw != UNKNOWN:
+					if gx > 0 and grid[i - 1] != 0 and int(support[i - 1]) < raw:
+						sides += 1
+					if gx + 1 < xs and grid[i + 1] != 0 and int(support[i + 1]) < raw:
+						sides += 1
+					if gz > 0 and grid[i - layer] != 0 and int(support[i - layer]) < raw:
+						sides += 1
+					if gz + 1 < WORLD_CELLS.z and grid[i + layer] != 0 and int(support[i + layer]) < raw:
+						sides += 1
+				var load := loads[((lz * bw + lx) * bh) + ly]
+				var severity := hang * 2 + load * 3 + (0 if sides >= 2 else 18) + dmg * 26
 				var slot := clampi(severity / 12, 0, 7)
-				buckets[slot].append({
-					"cell": Vector3i(gx, gy, gz),
-					"pos": _cell_pos(gx, gy, gz),
-					"mat": mat,
-				})
+				(buckets[slot] as Array).append(i)
 	var positions: Array[Vector3] = []
 	var materials := PackedByteArray()
 	var cells: Array[Vector3i] = []
 	for bucket in range(7, -1, -1):
-		for candidate in buckets[bucket]:
+		var list: Array = buckets[bucket]
+		for item in list:
 			if cells.size() >= max_cells:
 				break
-			cells.append(candidate["cell"])
-			positions.append(candidate["pos"])
-			materials.append(int(candidate["mat"]))
+			var idx: int = int(item)
+			var gx: int = idx % xs
+			var t: int = idx / xs
+			var gy: int = t % ys
+			var gz: int = t / ys
+			cells.append(Vector3i(gx, gy, gz))
+			positions.append(_cell_pos(gx, gy, gz))
+			materials.append(int(grid[idx]))
 		if cells.size() >= max_cells:
 			break
 
+	FrameProfiler.leave()
+	_load_last = {"base_lost": load_base_lost, "both_ends": load_both_ends, "sagging": load_sagging}
+	_load_base_total += load_base_lost
+	_load_both_total += load_both_ends
+	_load_sag_total += load_sagging
+	_load_usec_total += _load_last_usec
+	_load_usec_max = maxi(_load_usec_max, _load_last_usec)
+	_load_passes += 1
 	last_collect_usec = Time.get_ticks_usec() - pass_start - last_support_usec
+	FrameProfiler.enter("cb_group")
 	var group_start := Time.get_ticks_usec()
 	var groups := ChunkGrouping.group(cells, materials)
 	last_group_usec = Time.get_ticks_usec() - group_start
+	FrameProfiler.leave()
+	FrameProfiler.enter("cb_remove")
 	var bounds := _bounds_of(positions)
 	for cell in cells:
 		_remove_cell(cell.x, cell.y, cell.z)
+	_mark_pending_raw()
+	FrameProfiler.leave()
 	collapsed_total += cells.size()
 	if cells.size() > 0:
 		destroyed_total += cells.size()
 		cells_destroyed.emit(destroyed_total)
+	FrameProfiler.leave()
 	return {"groups": groups, "cells": cells.size(), "positions": positions, "materials": materials, "box": bounds}
 
 
@@ -900,15 +1727,99 @@ func cracked_count() -> int:
 	return _cracked_total
 
 
+func crack_spread_events() -> int:
+	return _crack_events
+
+
+func crack_broken_total() -> int:
+	return _crack_broken
+
+
+func active_crack_fronts() -> int:
+	return _cracks.size()
+
+
+## Widest crack spreading distance after a hit, rim and grown cells included.
+func crack_reach() -> float:
+	return _crack_reach
+
+
+## Piece 20: crack level of a removed cell, so a dropped cracked cell keeps
+## its crack edge on the broken face.
+func crack_removed_level(gx: int, gy: int, gz: int) -> int:
+	if not in_bounds(gx, gy, gz):
+		return 0
+	return int(_crack_removed.get(_idx(gx, gy, gz), 0))
+
+
+func crack_removed_count() -> int:
+	return _crack_removed.size()
+
+
+## Piece 20: does this cell still lose support after the damage? Exposed
+## faces, cells whose support path got worse than at load, and cells the
+## support pass marked unsupported all qualify.
+func _crack_losing_support(gx: int, gy: int, gz: int) -> bool:
+	if _is_exposed_cell(gx, gy, gz):
+		return true
+	var i := _idx(gx, gy, gz)
+	var raw := int(_support[i])
+	if raw == UNKNOWN:
+		return true
+	if raw > int(_initial_support[i]):
+		return true
+	return not is_supported_cell(gx, gy, gz)
+
+
+## Crack report around a point for the headless reaction check.
+func crack_stats(center: Vector3, radius: float) -> Dictionary:
+	var count := 0
+	var max_distance := 0.0
+	var max_level := 0
+	var r2 := radius * radius
+	var min_x := maxi(0, int(floor((center.x - radius) / CELL)))
+	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((center.x + radius) / CELL)))
+	var min_y := maxi(0, int(floor((center.y - radius) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + radius) / CELL)))
+	var min_z := maxi(0, int(floor((center.z - radius) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + radius) / CELL)))
+	for gz in range(min_z, max_z + 1):
+		for gy in range(min_y, max_y + 1):
+			for gx in range(min_x, max_x + 1):
+				var i := _idx(gx, gy, gz)
+				if _grid[i] == 0 or int(_damage[i]) <= 0:
+					continue
+				var off := _cell_pos(gx, gy, gz) - center
+				var d2 := off.length_squared()
+				if d2 > r2:
+					continue
+				count += 1
+				max_distance = maxf(max_distance, sqrt(d2))
+				max_level = maxi(max_level, int(_damage[i]))
+	return {"count": count, "max_distance": max_distance, "max_level": max_level}
+
+
 func _cell_pos(gx: int, gy: int, gz: int) -> Vector3:
 	return Vector3((gx + 0.5) * CELL, (gy + 0.5) * CELL, (gz + 0.5) * CELL)
 
 
 func _take_cell(gx: int, gy: int, gz: int, positions: Array[Vector3], materials: PackedByteArray) -> void:
-	var mat := _remove_cell(gx, gy, gz)
+	var chunk := _chunk_at(gx, gz)
+	if chunk == null:
+		return
+	var i := gx + (gy << 8) + gz * 12288
+	var old_dmg := int(_damage[i])
+	if old_dmg > 0:
+		_crack_removed[i] = old_dmg
+	var mat := chunk.clear_global_cell(gx, gy, gz, old_dmg)
 	if mat == 0:
 		return
-	positions.append(_cell_pos(gx, gy, gz))
+	_grid[i] = 0
+	_damage[i] = 0
+	_raw_pending.append(i)
+	if gy > GROUND_TOP:
+		_destroyed_above += 1
+	positions.append(Vector3((gx + 0.5) * CELL, (gy + 0.5) * CELL, (gz + 0.5) * CELL))
 	materials.append(mat)
 
 
@@ -916,43 +1827,480 @@ func _remove_cell(gx: int, gy: int, gz: int) -> int:
 	var chunk := _chunk_at(gx, gz)
 	if chunk == null:
 		return 0
-	var mat := chunk.clear_global_cell(gx, gy, gz)
+	var i := _idx(gx, gy, gz)
+	var old_dmg := int(_damage[i])
+	if old_dmg > 0:
+		_crack_removed[i] = old_dmg
+	var mat := chunk.clear_global_cell(gx, gy, gz, old_dmg)
 	if mat == 0:
 		return 0
-	var i := _idx(gx, gy, gz)
 	_grid[i] = 0
 	_damage[i] = 0
+	_raw_pending.append(i)
 	if gy > GROUND_TOP:
 		_destroyed_above += 1
 	return mat
+
+
+## Marks the real faces now looking into removed cells, including neighbours
+## in the next chunk. NEIGHBOURS[k] is the removed cell's offset, so a solid
+## neighbour's exposed face points along k ^ 1. Runs once after a bulk carve
+## or one small removal, never per cell in a big carve.
+func _mark_pending_raw(limit := -1) -> void:
+	var pending := _raw_pending
+	if pending.is_empty():
+		return
+	var frame := Engine.get_process_frames()
+	if frame != _raw_mark_frame:
+		_raw_mark_frame = frame
+		_raw_mark_done = 0
+	var budget := RAW_MARK_PER_FRAME - _raw_mark_done
+	if limit >= 0 and limit < budget:
+		budget = limit
+	if budget <= 0:
+		return
+	var count := mini(pending.size(), budget)
+	_raw_mark_done += count
+	FrameProfiler.enter("raw_mark")
+	var xs := WORLD_CELLS.x
+	var zs := WORLD_CELLS.z
+	var layer := xs * WORLD_CELLS.y
+	for _step in count:
+		var last := pending.size() - 1
+		var i: int = pending[last]
+		pending.resize(last)
+		# Integer divide avoids a float rounding error at exact layer boundaries
+		# (a cell index of gz * layer decoded to gz - 1 and gy = 48).
+		var gz := i / layer
+		var rem := i - gz * layer
+		var gy := rem >> 8
+		var gx := rem & 255
+		var cx := gx >> 6
+		var cz := gz >> 6
+		if cx < 0 or cz < 0 or cx >= CHUNK_COUNT.x or cz >= CHUNK_COUNT.y:
+			continue
+		var chunk: VoxelChunk = chunks[(cz << 2) + cx]
+		var ox := chunk.chunk_index.x << 6
+		var oz := chunk.chunk_index.y << 6
+		var lx := gx - ox
+		var lz := gz - oz
+		var ci0 := lx + (gy << 6) + lz * 3072
+		if gx + 1 < xs and _grid[i + 1] != 0:
+			if lx < 63:
+				chunk.mark_raw_face_ci(ci0 + 1, 2)
+			else:
+				var c := _chunk_at(gx + 1, gz)
+				if c != null:
+					c.mark_raw_face_ci((gy << 6) + lz * 3072, 2)
+		if gx > 0 and _grid[i - 1] != 0:
+			if lx > 0:
+				chunk.mark_raw_face_ci(ci0 - 1, 1)
+			else:
+				var c := _chunk_at(gx - 1, gz)
+				if c != null:
+					c.mark_raw_face_ci(63 + (gy << 6) + lz * 3072, 1)
+		if gy + 1 < 48 and _grid[i + xs] != 0:
+			chunk.mark_raw_face_ci(ci0 + 64, 8)
+		if gy > 0 and _grid[i - xs] != 0:
+			chunk.mark_raw_face_ci(ci0 - 64, 4)
+		if gz + 1 < zs and _grid[i + layer] != 0:
+			if lz < 63:
+				chunk.mark_raw_face_ci(ci0 + 3072, 32)
+			else:
+				var c := _chunk_at(gx, gz + 1)
+				if c != null:
+					c.mark_raw_face_ci(lx + (gy << 6), 32)
+		if gz > 0 and _grid[i - layer] != 0:
+			if lz > 0:
+				chunk.mark_raw_face_ci(ci0 - 3072, 16)
+			else:
+				var c := _chunk_at(gx, gz - 1)
+				if c != null:
+					c.mark_raw_face_ci(lx + (gy << 6) + 63 * 3072, 16)
+	_raw_pending = pending
+	FrameProfiler.leave()
 
 
 ## Removes one cell without rubble (fire burn-out).
 func burn_cell(gx: int, gy: int, gz: int) -> bool:
 	if _remove_cell(gx, gy, gz) == 0:
 		return false
+	_mark_pending_raw()
 	if not _quiet:
 		var p := _cell_pos(gx, gy, gz)
 		region_destroyed.emit(AABB(p - Vector3.ONE * CELL, Vector3.ONE * CELL * 2.0))
 	return true
 
 
-func tint_cell(gx: int, gy: int, gz: int, color: Color) -> void:
+## Fire char stage of one standing cell: 1 turns it brown, 2 turns it black
+## and crumbles its edges. The stage is stored on the cell and drawn by the
+## voxel shader, so it stays with the wall as the fire moves on.
+func char_cell(gx: int, gy: int, gz: int, stage: int) -> void:
 	var chunk := _chunk_at(gx, gz)
 	if chunk != null:
-		chunk.tint_global_cell(gx, gy, gz, color)
+		chunk.set_char_global(gx, gy, gz, stage)
 
 
-## Every cut leaves a cracked rim. The rim darkens, gives way sooner on the
-## next hit and, when badly cracked, carries less span. The samples are spread
-## over the removed cells, so a wide blast cracks its whole rim for a bounded
-## cost instead of scanning every removed cell six times.
-func _crack_rim(positions: Array[Vector3]) -> void:
+# --- damage look --------------------------------------------------------------
+
+func look_quality() -> int:
+	return clampi(BlastFX.quality, 0, 3)
+
+
+func look_reach_mul() -> float:
+	return float(LOOK_REACH_MUL[look_quality()])
+
+
+func look_strength_mul() -> float:
+	return float(LOOK_STRENGTH_MUL[look_quality()])
+
+
+## Queues blast scorch around a real hit point. Returns the reach actually
+## used after the preset scale.
+func scorch_blast(center: Vector3, radius: float, strength := 1.0) -> float:
+	var r := clampf(radius * look_reach_mul(), 0.5, 20.0)
+	_queue_look_job("scorch", center, r, clampf(strength * look_strength_mul(), 0.0, 1.0))
+	return r
+
+
+## Queues wet sheen on the exposed road cells inside the radius. Only asphalt
+## top cells (cell layer GROUND_TOP with air above) are marked.
+func wet_road(center: Vector3, radius: float, strength := 0.75) -> float:
+	var r := clampf(radius * look_reach_mul(), 0.4, 14.0)
+	_queue_look_job("wet", center, r, clampf(strength * look_strength_mul(), 0.0, 1.0))
+	return r
+
+
+## Queues a pale dust film on exposed surfaces around a collapse.
+func dust_area(center: Vector3, radius: float, strength := 0.7) -> float:
+	var r := clampf(radius * look_reach_mul(), 0.4, 10.0)
+	_queue_look_job("dust", center, r, clampf(strength * look_strength_mul(), 0.0, 1.0))
+	return r
+
+
+func _queue_look_job(kind: String, center: Vector3, r: float, strength: float) -> void:
+	if not center.is_finite():
+		return
+	# A big collapse queues many nearby dust patches. When the queue gets busy,
+	# fold a new dust patch into a nearby dust job instead of dropping it, so a
+	# heap of slabs under one collapse keeps its dust film.
+	if kind == "dust" and _look_jobs.size() >= 40:
+		for j in _look_jobs:
+			if String(j["kind"]) != "dust":
+				continue
+			var jc: Vector3 = j["c"]
+			var jr := float(j["r"])
+			var gap := center.distance_to(jc)
+			if gap > 2.5:
+				continue
+			var nc := (jc + center) * 0.5
+			var nr := clampf(maxf(jr, r) + gap * 0.5, 0.4, 10.0)
+			var ns := maxf(float(j["s"]), strength)
+			_fill_look_job(j, nc, nr, ns)
+			return
+	if _look_jobs.size() >= LOOK_JOB_LIMIT:
+		# Scorch and wet road are core marks; dust is cosmetic. Make room from
+		# dust first, and only skip if the queue is all core jobs.
+		if kind != "dust":
+			for idx in _look_jobs.size():
+				if String(_look_jobs[idx]["kind"]) == "dust":
+					_look_jobs.remove_at(idx)
+					break
+		if _look_jobs.size() >= LOOK_JOB_LIMIT:
+			return
+	var job := {"kind": kind}
+	_fill_look_job(job, center, r, strength)
+	if int(job["min_x"]) > int(job["max_x"]) or int(job["min_y"]) > int(job["max_y"]) or int(job["min_z"]) > int(job["max_z"]):
+		return
+	_look_jobs.append(job)
+
+
+func _fill_look_job(job: Dictionary, center: Vector3, r: float, strength: float) -> void:
+	job["kind"] = String(job.get("kind", "scorch"))
+	job["c"] = center
+	job["r"] = r
+	job["r2"] = r * r
+	job["s"] = strength
+	var kind := String(job["kind"])
+	var min_x := maxi(0, int(floor((center.x - r) / CELL)))
+	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((center.x + r) / CELL)))
+	var min_y := maxi(0, int(floor((center.y - r) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + r) / CELL)))
+	var min_z := maxi(0, int(floor((center.z - r) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + r) / CELL)))
+	if kind == "wet":
+		# The road surface is the top ground layer; nothing above may cover it.
+		min_y = GROUND_TOP
+		max_y = GROUND_TOP
+	job["min_x"] = min_x
+	job["max_x"] = max_x
+	job["min_y"] = min_y
+	job["max_y"] = max_y
+	job["min_z"] = min_z
+	job["max_z"] = max_z
+	job["x"] = min_x
+	job["y"] = min_y
+	job["z"] = min_z
+
+
+func _process_look_jobs() -> void:
+	if _look_jobs.is_empty():
+		return
+	FrameProfiler.enter("look_jobs")
+	var started := Time.get_ticks_usec()
+	var done := 0
+	while not _look_jobs.is_empty() and done < LOOK_CELLS_PER_FRAME:
+		if done > 0 and Time.get_ticks_usec() - started > LOOK_BUDGET_USEC:
+			break
+		var job: Dictionary = _look_jobs[0]
+		var gx := int(job["x"])
+		var gy := int(job["y"])
+		var gz := int(job["z"])
+		_apply_look_cell(job, gx, gy, gz)
+		done += 1
+		gx += 1
+		if gx > int(job["max_x"]):
+			gx = int(job["min_x"])
+			gz += 1
+			if gz > int(job["max_z"]):
+				gz = int(job["min_z"])
+				gy += 1
+				if gy > int(job["max_y"]):
+					_look_jobs.pop_front()
+					continue
+			job["y"] = gy
+			job["z"] = gz
+		job["x"] = gx
+	FrameProfiler.leave()
+
+
+func _apply_look_cell(job: Dictionary, gx: int, gy: int, gz: int) -> void:
+	var i := _idx(gx, gy, gz)
+	var mat := _grid[i]
+	if mat == 0:
+		return
+	var kind := String(job["kind"])
+	var c: Vector3 = job["c"]
+	var r := float(job["r"])
+	var strength := float(job["s"])
+	var chunk := _chunk_at(gx, gz)
+	if chunk == null:
+		return
+	if kind == "wet":
+		if mat != VoxelMaterials.ASPHALT:
+			return
+		if cell_material(gx, gy + 1, gz) != 0:
+			return
+		var px := (gx + 0.5) * CELL
+		var pz := (gz + 0.5) * CELL
+		var dx := px - c.x
+		var dz := pz - c.z
+		var d := sqrt(dx * dx + dz * dz)
+		if d > r:
+			return
+		var fall := 1.0 - d / r
+		var n := _look_noise.get_noise_3d(px * 0.9, 3.1, pz * 0.9) * 0.5 + 0.5
+		var val := clampf(fall * (0.55 + 0.65 * n) * strength * 1.20, 0.0, 1.0)
+		if val >= 0.05:
+			chunk.raise_state_global(gx, gy, gz, "wet", int(round(val * 255.0)))
+		return
+	# Scorch and dust film only land on exposed solid surfaces (a cell with at
+	# least one air neighbour), so no mark is hidden inside a wall.
+	var p := Vector3((gx + 0.5) * CELL, (gy + 0.5) * CELL, (gz + 0.5) * CELL)
+	var off := p - c
+	var d2 := off.length_squared()
+	var r2 := float(job["r2"])
+	if d2 > r2 or not _is_exposed_cell(gx, gy, gz):
+		return
+	var d3 := sqrt(d2)
+	var fall3 := 1.0 - d3 / r
+	var n3 := _look_noise.get_noise_3d(p.x * 0.75, p.y * 0.75, p.z * 0.75) * 0.5 + 0.5
+	var val3 := fall3 * (0.50 + 0.75 * n3) * strength
+	if kind == "scorch":
+		val3 *= 1.25
+	else:
+		val3 *= 0.95
+	val3 = clampf(val3, 0.0, 1.0)
+	if val3 >= 0.06:
+		chunk.raise_state_global(gx, gy, gz, kind, int(round(val3 * 255.0)))
+
+
+func _is_exposed_cell(gx: int, gy: int, gz: int) -> bool:
+	return cell_material(gx + 1, gy, gz) == 0 or cell_material(gx - 1, gy, gz) == 0 \
+		or cell_material(gx, gy + 1, gz) == 0 or cell_material(gx, gy - 1, gz) == 0 \
+		or cell_material(gx, gy, gz + 1) == 0 or cell_material(gx, gy, gz - 1) == 0
+
+
+## Everything the damage look holds on one cell, including the age and the
+## remaining freshness of its raw faces. Empty for air or out of bounds.
+func look_state_at_cell(gx: int, gy: int, gz: int) -> Dictionary:
+	var chunk := _chunk_at(gx, gz)
+	if chunk == null:
+		return {}
+	var s := chunk.state_at_global(gx, gy, gz)
+	if s.is_empty():
+		return s
+	var age := maxf(0.0, _time - float(s["raw_time"]))
+	s["raw_age"] = age if bool(s["raw"]) else 0.0
+	s["raw_freshness"] = VoxelMaterials.raw_freshness(age) if bool(s["raw"]) else 0.0
+	return s
+
+
+func look_time() -> float:
+	return _time
+
+
+func pending_look_jobs() -> int:
+	return _look_jobs.size()
+
+
+## Counts the damage-look state on standing cells. With center and radius it
+## only scans the chunk cells inside that world sphere (tests use it around a
+## hit); without them it scans the whole map (RESET MAP check).
+func look_stats(center := Vector3.INF, radius := 0.0) -> Dictionary:
+	var out := {
+		"raw": 0, "cracked": 0, "crack2": 0,
+		"scorch": 0, "scorch_max": 0, "scorch_min": 0,
+		"wet": 0, "wet_max": 0, "dust": 0, "dust_max": 0,
+		"char": 0, "char2": 0, "pending_jobs": _look_jobs.size(),
+	}
+	var boxed := center.is_finite() and radius > 0.0
+	var r2 := radius * radius
+	var min_gx := 0
+	var max_gx := WORLD_CELLS.x - 1
+	var min_gy := 0
+	var max_gy := WORLD_CELLS.y - 1
+	var min_gz := 0
+	var max_gz := WORLD_CELLS.z - 1
+	if boxed:
+		min_gx = maxi(0, int(floor((center.x - radius) / CELL)))
+		max_gx = mini(WORLD_CELLS.x - 1, int(ceil((center.x + radius) / CELL)))
+		min_gy = maxi(0, int(floor((center.y - radius) / CELL)))
+		max_gy = mini(WORLD_CELLS.y - 1, int(ceil((center.y + radius) / CELL)))
+		min_gz = maxi(0, int(floor((center.z - radius) / CELL)))
+		max_gz = mini(WORLD_CELLS.z - 1, int(ceil((center.z + radius) / CELL)))
+	var first_scorch := true
+	for chunk in chunks:
+		var ox := chunk.chunk_index.x * VoxelChunk.SIZE.x
+		var oz := chunk.chunk_index.y * VoxelChunk.SIZE.z
+		var lx0 := maxi(0, min_gx - ox)
+		var lx1 := mini(VoxelChunk.SIZE.x - 1, max_gx - ox)
+		var lz0 := maxi(0, min_gz - oz)
+		var lz1 := mini(VoxelChunk.SIZE.z - 1, max_gz - oz)
+		if lx0 > lx1 or lz0 > lz1:
+			continue
+		var cells := chunk.cells
+		var raw_arr := chunk.raw
+		var dmg_arr := chunk.damage
+		var scorch_arr := chunk.scorch
+		var wet_arr := chunk.wet
+		var dust_arr := chunk.dust
+		var char_arr := chunk.char_stage
+		for lz in range(lz0, lz1 + 1):
+			var gz := oz + lz
+			for ly in range(min_gy, max_gy + 1):
+				var row := VoxelChunk.SIZE.x * (ly + VoxelChunk.SIZE.y * lz)
+				for lx in range(lx0, lx1 + 1):
+					var ci := row + lx
+					if cells[ci] == 0:
+						continue
+					if boxed:
+						var gx := ox + lx
+						var dx := (gx + 0.5) * CELL - center.x
+						var dy := (ly + 0.5) * CELL - center.y
+						var dz := (gz + 0.5) * CELL - center.z
+						if dx * dx + dy * dy + dz * dz > r2:
+							continue
+					if raw_arr[ci] != 0:
+						out["raw"] = int(out["raw"]) + 1
+					var d := int(dmg_arr[ci])
+					if d > 0:
+						out["cracked"] = int(out["cracked"]) + 1
+						if d >= 2:
+							out["crack2"] = int(out["crack2"]) + 1
+					var sc := int(scorch_arr[ci])
+					if sc > 0:
+						out["scorch"] = int(out["scorch"]) + 1
+						out["scorch_max"] = maxi(int(out["scorch_max"]), sc)
+						if first_scorch or sc < int(out["scorch_min"]):
+							out["scorch_min"] = sc
+						first_scorch = false
+					var w := int(wet_arr[ci])
+					if w > 0:
+						out["wet"] = int(out["wet"]) + 1
+						out["wet_max"] = maxi(int(out["wet_max"]), w)
+					var du := int(dust_arr[ci])
+					if du > 0:
+						out["dust"] = int(out["dust"]) + 1
+						out["dust_max"] = maxi(int(out["dust_max"]), du)
+					var ch := int(char_arr[ci])
+					if ch > 0:
+						out["char"] = int(out["char"]) + 1
+						if ch >= 2:
+							out["char2"] = int(out["char2"]) + 1
+	return out
+
+
+## Every cut leaves a cracked rim. The rim darkens at once and weakens at
+## once; a few short crack fronts then grow outward over the next frames and
+## break weak or pre-damaged cells they reach. Each material grows its crack
+## in its own way: brick follows mortar courses, wood follows the grain,
+## asphalt stays on its layer, glass shatters wide, metal only marks.
+## Piece 16: notes a damage bit on the 8-cell block that holds this cell.
+## Piece 17: keeps the row/block damage masks exact through per-level counts.
+func _mark_block_damage(gx: int, gy: int, gz: int, old_level: int, new_level: int) -> void:
+	if old_level == new_level:
+		return
+	var chunk := _chunk_at(gx, gz)
+	if chunk == null:
+		return
+	var lx := gx - (chunk.chunk_index.x << 6)
+	var lz := gz - (chunk.chunk_index.y << 6)
+	if lx < 0 or lx > 63 or lz < 0 or lz > 63 or gy < 0 or gy > 47:
+		return
+	var row := gy + lz * 48
+	var bi := (row << 3) + (lx >> 3)
+	var rh := row << 3
+	var bp := chunk._block_pack[bi]
+	var bdm := chunk._block_dmg[bi]
+	var rdm := chunk._row_dmg[row]
+	if old_level > 0 and old_level <= MAX_DAMAGE:
+		var old_bit: int = VoxelChunk.DMG_BIT[old_level]
+		bp -= VoxelChunk.BLK_DMG_STEP[old_level]
+		if (bp & VoxelChunk.BLK_DMG_FIELD[old_level]) == 0:
+			bdm &= ~old_bit
+			if (rdm & old_bit) != 0:
+				var cur_block := lx >> 3
+				var still := false
+				for b in 8:
+					if b != cur_block and (chunk._block_dmg[rh + b] & old_bit) != 0:
+						still = true
+						break
+				if not still:
+					rdm &= ~old_bit
+	if new_level > 0 and new_level <= MAX_DAMAGE:
+		var new_bit: int = VoxelChunk.DMG_BIT[new_level]
+		if (bp & VoxelChunk.BLK_DMG_FIELD[new_level]) == 0:
+			bdm |= new_bit
+		bp += VoxelChunk.BLK_DMG_STEP[new_level]
+		rdm |= new_bit
+	chunk._block_pack[bi] = bp
+	chunk._block_dmg[bi] = bdm
+	chunk._row_dmg[row] = rdm
+
+
+func _crack_rim(positions: Array[Vector3], materials := PackedByteArray(), bounds := AABB(), allow_fronts := true, front_radius := 0.0, mark_cap := MAX_DAMAGE, front_final_max := true, front_signal := true) -> void:
 	if positions.is_empty():
 		return
-	var samples := mini(positions.size(), 480)
+	FrameProfiler.enter("crack_rim")
+	var samples := mini(positions.size(), 300)
 	var step := maxi(1, int(ceil(float(positions.size()) / float(samples))))
 	var fresh := {}
+	var grid := _grid
+	var damage := _damage
+	var max_x := WORLD_CELLS.x
+	var max_y := WORLD_CELLS.y
+	var max_z := WORLD_CELLS.z
 	for pi in range(0, positions.size(), step):
 		var p: Vector3 = positions[pi]
 		var gx0 := int(floor(p.x / CELL))
@@ -962,10 +2310,10 @@ func _crack_rim(positions: Array[Vector3]) -> void:
 			var gx: int = gx0 + d.x
 			var gy: int = gy0 + d.y
 			var gz: int = gz0 + d.z
-			if not in_bounds(gx, gy, gz):
+			if gx < 0 or gy < 0 or gz < 0 or gx >= max_x or gy >= max_y or gz >= max_z:
 				continue
-			var i := _idx(gx, gy, gz)
-			if _grid[i] == 0 or int(_damage[i]) >= MAX_DAMAGE or fresh.has(i):
+			var i := gx + max_x * (gy + max_y * gz)
+			if grid[i] == 0 or int(damage[i]) >= MAX_DAMAGE or fresh.has(i):
 				continue
 			fresh[i] = Vector3i(gx, gy, gz)
 			if fresh.size() >= RIM_CRACK_MAX:
@@ -973,34 +2321,310 @@ func _crack_rim(positions: Array[Vector3]) -> void:
 		if fresh.size() >= RIM_CRACK_MAX:
 			break
 	if fresh.is_empty():
+		FrameProfiler.leave()
 		return
 	var sum := Vector3.ZERO
+	var marked_pos: Array[Vector3] = []
 	for i in fresh:
 		var c: Vector3i = fresh[i]
-		var level := mini(MAX_DAMAGE, int(_damage[i]) + 1)
+		var prev_level := int(_damage[i])
+		var level := mini(mark_cap, prev_level + 1)
 		_damage[i] = level
+		_mark_block_damage(c.x, c.y, c.z, prev_level, level)
 		if level == 1:
 			_cracked_total += 1
 		if _tint_queue.size() < TINT_QUEUE_MAX:
 			_tint_queue.append(Vector4(c.x, c.y, c.z, level))
+		marked_pos.append(_cell_pos(c.x, c.y, c.z))
 		sum += _cell_pos(c.x, c.y, c.z)
-	if fresh.size() < RIM_DUST_MIN or _rim_dust_cooldown > 0.0:
+	var center := bounds.get_center() if bounds.size != Vector3.ZERO else Vector3.ZERO
+	if center == Vector3.ZERO:
+		for p in positions:
+			center += p
+		center /= float(maxi(1, positions.size()))
+	for i in fresh:
+		var c: Vector3i = fresh[i]
+		_crack_reach = maxf(_crack_reach, _cell_pos(c.x, c.y, c.z).distance_to(center))
+	if fresh.size() >= RIM_DUST_MIN and _rim_dust_cooldown <= 0.0:
+		_rim_dust_cooldown = RIM_DUST_COOLDOWN
+		var scene := get_tree().current_scene
+		if scene != null:
+			BlastFX.spawn_dust_cloud(scene, sum / float(fresh.size()), clampf(0.4 + float(fresh.size()) * 0.0015, 0.4, 1.2))
+	# Piece 21: a huge blast (a nuke stage) marks rim cells but starts no
+	# growth fronts. That keeps its debris and pending bodies near the base
+	# carve instead of spreading staged crack work across the whole crater.
+	if not allow_fronts:
+		# Large blast rim: let the normal collapse decision test the freshly
+		# damaged cells. The rim itself still starts no growth front.
+		if not _quiet:
+			call_deferred("_emit_region_destroyed", _bounds_of(marked_pos))
+		FrameProfiler.leave()
 		return
-	_rim_dust_cooldown = RIM_DUST_COOLDOWN
-	var scene := get_tree().current_scene
-	if scene != null:
-		BlastFX.spawn_dust_cloud(scene, sum / float(fresh.size()), clampf(0.4 + float(fresh.size()) * 0.0015, 0.4, 1.2))
+	# Spread the seed cells around the hole, not only on one side. Sort native
+	# ints (hash in the high bits, grid index in the low 24 bits) instead of a
+	# compare callback.
+	var keys: Array[int] = []
+	for i in fresh:
+		var kc: Vector3i = fresh[i]
+		keys.append(((kc.x * 131 + kc.y * 17 + kc.z) << 24) + i)
+	keys.sort()
+	var stride := maxi(1, int(ceil(float(keys.size()) / float(CRACK_SEEDS_MAX))))
+	var seeds_by_mat := {}
+	var seed_total := 0
+	for idx in range(0, keys.size(), stride):
+		if seed_total >= CRACK_SEEDS_MAX:
+			break
+		var cell: Vector3i = fresh[keys[idx] & 0xFFFFFF]
+		var mat := cell_material(cell.x, cell.y, cell.z)
+		if mat <= 0 or mat >= VoxelMaterials.COUNT:
+			continue
+		if int(CRACK_DEPTH[mat]) <= 0:
+			continue
+		if not seeds_by_mat.has(mat):
+			seeds_by_mat[mat] = []
+		(seeds_by_mat[mat] as Array).append(cell)
+		seed_total += 1
+	for mat in seeds_by_mat:
+		var seeds: Array = seeds_by_mat[mat]
+		var first: Vector3i = seeds[0]
+		var mat_id := int(mat)
+		var step_s := float(CRACK_GROW_S[mat_id]) / float(maxi(1, int(CRACK_DEPTH[mat_id])))
+		step_s = maxf(step_s, 0.05)
+		var front := {
+			"mat": mat_id,
+			"axis": _crack_axis(first, mat_id),
+			"origin": center,
+			"depth": int(CRACK_DEPTH[mat_id]),
+			"break_wave": int(CRACK_BREAK_WAVE[mat_id]),
+			"branch": int(CRACK_BRANCH[mat_id]),
+			"budget": CRACK_FRONT_BUDGET,
+			"visited": {},
+			"entries": [],
+			"max_r": front_radius,
+			"final_max": front_final_max,
+			"signal_marks": front_signal,
+			"next_at": _time + step_s,
+			"step_s": step_s,
+		}
+		for s in seeds:
+			var sc: Vector3i = s
+			(front["visited"] as Dictionary)[sc] = true
+			(front["entries"] as Array).append({"cell": sc, "wave": 1})
+		if _cracks.size() >= CRACK_FRONTS_MAX:
+			_cracks.pop_front()
+		_cracks.append(front)
+	FrameProfiler.leave()
 
 
-func _result(positions: Array[Vector3], materials: PackedByteArray) -> Dictionary:
+func _crack_axis(cell: Vector3i, mat: int) -> int:
+	if mat == VoxelMaterials.WOOD:
+		var best_axis := 0
+		var best_run := -1
+		for axis in 3:
+			var run := 0
+			for sign in [1, -1]:
+				for step in range(1, 7):
+					var probe := cell
+					match axis:
+						0:
+							probe.x += sign * step
+						1:
+							probe.y += sign * step
+						_:
+							probe.z += sign * step
+					if cell_material(probe.x, probe.y, probe.z) == mat:
+						run += 1
+					else:
+						break
+			if run > best_run:
+				best_run = run
+				best_axis = axis
+		return best_axis
+	if mat == VoxelMaterials.BRICK:
+		var along_x := 0
+		var along_z := 0
+		for step in range(1, 5):
+			for sign in [1, -1]:
+				if cell_material(cell.x + sign * step, cell.y, cell.z) == mat:
+					along_x += 1
+				if cell_material(cell.x, cell.y, cell.z + sign * step) == mat:
+					along_z += 1
+		return 0 if along_x >= along_z else 2
+	if mat == VoxelMaterials.ASPHALT:
+		return 1
+	return 0
+
+
+func _crack_dirs(cell: Vector3i, front: Dictionary, _wave: int) -> Array[Vector3i]:
+	var mat := int(front["mat"])
+	var dirs: Array[Vector3i] = []
+	match mat:
+		VoxelMaterials.WOOD:
+			var axis := int(front["axis"])
+			if axis == 0:
+				dirs = [Vector3i(1, 0, 0), Vector3i(-1, 0, 0)]
+			elif axis == 1:
+				dirs = [Vector3i(0, 1, 0), Vector3i(0, -1, 0)]
+			else:
+				dirs = [Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
+		VoxelMaterials.BRICK:
+			var wall := int(front["axis"])
+			if wall == 0:
+				dirs = [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
+			else:
+				dirs = [Vector3i(0, 0, 1), Vector3i(0, 0, -1), Vector3i(1, 0, 0), Vector3i(-1, 0, 0)]
+			# A crack mostly follows a bed joint, with a small step up a course.
+			if (cell.x * 3 + cell.y * 5 + cell.z * 7) % 4 == 0:
+				dirs.append(Vector3i(0, 1, 0))
+		VoxelMaterials.ASPHALT:
+			dirs = [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
+		_:
+			dirs = [
+				Vector3i(1, 0, 0), Vector3i(-1, 0, 0),
+				Vector3i(0, 1, 0), Vector3i(0, -1, 0),
+				Vector3i(0, 0, 1), Vector3i(0, 0, -1),
+			]
+	var origin: Vector3 = front["origin"]
+	var away := _cell_pos(cell.x, cell.y, cell.z) - origin
+	dirs.sort_custom(func(a: Vector3i, b: Vector3i) -> bool:
+		return Vector3(a).dot(away) > Vector3(b).dot(away))
+	return dirs
+
+
+func _crack_step() -> void:
+	var step_started := Time.get_ticks_usec()
+	var budget := CRACK_STEPS_PER_TICK
+	var still: Array[Dictionary] = []
+	var marked_bounds: Array[AABB] = []
+	var changed := false
+	for front in _cracks:
+		var mat := int(front["mat"])
+		var entries: Array = front["entries"]
+		var marked_pos: Array[Vector3] = []
+		var visited: Dictionary = front["visited"]
+		var next_entries: Array = []
+		var fb := int(front["budget"])
+		var depth := int(front["depth"])
+		var break_wave := int(front["break_wave"])
+		var branch := int(front["branch"])
+		# Staged growth: each front waits for its clock before the next wave.
+		if _time + 0.0001 < float(front.get("next_at", 0.0)):
+			still.append(front)
+			continue
+		while not entries.is_empty() and budget > 0 and fb > 0:
+			var entry: Dictionary = entries.pop_front()
+			budget -= 1
+			var cell: Vector3i = entry["cell"]
+			var wave := int(entry["wave"])
+			if wave > depth:
+				continue
+			if cell_material(cell.x, cell.y, cell.z) != mat:
+				continue
+			var made := 0
+			for dir in _crack_dirs(cell, front, wave):
+				if made >= branch or fb <= 0:
+					break
+				var n: Vector3i = cell + dir
+				if visited.has(n):
+					continue
+				var nmat := cell_material(n.x, n.y, n.z)
+				if nmat != mat:
+					if nmat != 0:
+						_crack_blocked_mat += 1
+					continue
+				if not _crack_losing_support(n.x, n.y, n.z):
+					continue
+				visited[n] = true
+				var max_r := float(front.get("max_r", 0.0))
+				if max_r > 0.0 and _cell_pos(n.x, n.y, n.z).distance_to(Vector3(front["origin"])) > max_r:
+					continue
+				var ni := _idx(n.x, n.y, n.z)
+				_crack_reach = maxf(_crack_reach, _cell_pos(n.x, n.y, n.z).distance_to(Vector3(front["origin"])))
+				# Piece 21: a crack front only marks cells. The carve and collapse
+				# paths are the only places that remove cells and make bodies. The
+				# last wave reaches MAX_DAMAGE so the normal collapse pass can let
+				# that outer line drop, as the old crack break rule did.
+				var dmg_now := int(_damage[ni])
+				var new_level := MAX_DAMAGE if (bool(front.get("final_max", true)) and wave >= break_wave) else mini(MAX_DAMAGE, dmg_now + 1)
+				if new_level > dmg_now:
+					_damage[ni] = new_level
+					_mark_block_damage(n.x, n.y, n.z, dmg_now, new_level)
+					if dmg_now == 0:
+						_cracked_total += 1
+					if _tint_queue.size() < TINT_QUEUE_MAX:
+						_tint_queue.append(Vector4(n.x, n.y, n.z, new_level))
+					marked_pos.append(_cell_pos(n.x, n.y, n.z))
+					changed = true
+				fb -= 1
+				made += 1
+				if wave < depth and wave < break_wave:
+					next_entries.append({"cell": n, "wave": wave + 1})
+		if not entries.is_empty():
+			next_entries.append_array(entries)
+		if not next_entries.is_empty() and fb > 0:
+			front["entries"] = next_entries
+			front["budget"] = CRACK_FRONT_BUDGET
+			front["next_at"] = _time + float(front.get("step_s", 0.1))
+			still.append(front)
+		if not marked_pos.is_empty() and not _quiet and bool(front.get("signal_marks", true)):
+			marked_bounds.append(_bounds_of(marked_pos))
+	_cracks = still
+	_mark_pending_raw()
+	if changed:
+		_crack_events += 1
+	# Marks can weaken a cell enough for the normal collapse decision to drop
+	# it. Only the collapse pass removes it and makes the body. One small box
+	# per front keeps that work from landing as one wide burst.
+	for box in marked_bounds:
+		call_deferred("_emit_region_destroyed", box)
+	var step_usec := Time.get_ticks_usec() - step_started
+	_crack_usec_total += step_usec
+	_crack_usec_max = maxi(_crack_usec_max, step_usec)
+	_crack_steps += 1
+
+
+func _emit_region_destroyed(box: AABB) -> void:
+	region_destroyed.emit(box)
+
+
+func _result(positions: Array[Vector3], materials: PackedByteArray, blast_cracks := false) -> Dictionary:
 	var count := positions.size()
+	if count >= 600 and not _quiet:
+		# Piece 17: a big carve does not run the raw face pass on the hit frame.
+		# Marking starts on the next frame at RAW_MARK_PER_FRAME, the same rate
+		# as before, so frame 0 pays none of the 4-5k face marks.
+		_raw_mark_frame = Engine.get_process_frames()
+		_raw_mark_done = RAW_MARK_PER_FRAME
+	else:
+		_mark_pending_raw()
 	if count > 0:
-		_crack_rim(positions)
+		var bounds := AABB()
+		if not _quiet:
+			FrameProfiler.enter("result_bounds")
+			bounds = _bounds_of(positions)
+			FrameProfiler.leave()
+		# Piece 21: nuke stages cap cracks at level 1 on the rim and limit front
+		# growth to 5 m, with no max-damage line and no collapse signal. Far
+		# crack cells are marked but do not feed more bodies into the nuke.
+		var front_r := 4.85 if blast_cracks else 0.0
+		var mark_cap := 1 if blast_cracks else MAX_DAMAGE
+		var final_max := not blast_cracks
+		var front_signal := not blast_cracks
+		if count >= 600 and not _quiet:
+			_crack_pending.append({"positions": positions.duplicate(), "materials": materials.duplicate(), "bounds": bounds, "fronts": true, "front_r": front_r, "mark_cap": mark_cap, "final_max": final_max, "front_signal": front_signal})
+			if _crack_pending.size() == 1:
+				_crack_hold = 1
+		else:
+			_crack_rim(positions, materials, bounds, true, front_r, mark_cap, final_max, front_signal)
 		destroyed_total += count
 		cells_destroyed.emit(destroyed_total)
 		if not _quiet:
-			region_destroyed.emit(_bounds_of(positions))
-		_check_barrels(positions)
+			FrameProfiler.enter("region_signal")
+			region_destroyed.emit(bounds)
+			FrameProfiler.leave()
+		FrameProfiler.enter("barrel_check")
+		_check_barrels(positions, bounds)
+		FrameProfiler.leave()
 	return {"positions": positions, "materials": materials, "count": count}
 
 
@@ -1008,21 +2632,32 @@ func _bounds_of(positions: Array[Vector3]) -> AABB:
 	if positions.is_empty():
 		return AABB()
 	var lo := positions[0]
-	var hi := positions[0]
+	var hi := lo
 	for p in positions:
-		lo = Vector3(minf(lo.x, p.x), minf(lo.y, p.y), minf(lo.z, p.z))
-		hi = Vector3(maxf(hi.x, p.x), maxf(hi.y, p.y), maxf(hi.z, p.z))
+		lo = lo.min(p)
+		hi = hi.max(p)
 	return AABB(lo - Vector3.ONE * CELL * 0.5, hi - lo + Vector3.ONE * CELL)
 
 
-func _check_barrels(positions: Array[Vector3]) -> void:
+func _check_barrels(positions: Array[Vector3], bounds := AABB()) -> void:
+	var reach_sq := BARREL_REACH * BARREL_REACH
+	var has_bounds := bounds.size != Vector3.ZERO
+	var bmin := bounds.position
+	var bmax := bounds.position + bounds.size
 	for barrel in _gas_barrels:
 		if bool(barrel["used"]):
 			continue
 		var center: Vector3 = barrel["center"]
+		if has_bounds and positions.size() > 24:
+			var closest := Vector3(
+				clampf(center.x, bmin.x, bmax.x),
+				clampf(center.y, bmin.y, bmax.y),
+				clampf(center.z, bmin.z, bmax.z))
+			if closest.distance_squared_to(center) > reach_sq:
+				continue
 		var hit := false
 		for p in positions:
-			if p.distance_squared_to(center) < BARREL_REACH * BARREL_REACH:
+			if p.distance_squared_to(center) < reach_sq:
 				hit = true
 				break
 		if not hit:
@@ -1031,6 +2666,7 @@ func _check_barrels(positions: Array[Vector3]) -> void:
 		_quiet = true
 		for cell in barrel["cells"]:
 			_remove_cell(cell.x, cell.y, cell.z)
+		_mark_pending_raw()
 		_quiet = false
 		var direction := Vector3(_rng.randf_range(-1.0, 1.0), 0.8, _rng.randf_range(-1.0, 1.0)).normalized()
 		barrel_loose.emit(center, direction * _rng.randf_range(4.0, 7.0))
@@ -1049,6 +2685,7 @@ func detonate_barrel_near(pos: Vector3, radius: float) -> bool:
 		_quiet = true
 		for cell in barrel["cells"]:
 			_remove_cell(cell.x, cell.y, cell.z)
+		_mark_pending_raw()
 		_quiet = false
 		var direction := Vector3(_rng.randf_range(-1.0, 1.0), 0.8, _rng.randf_range(-1.0, 1.0)).normalized()
 		barrel_loose.emit(center, direction * _rng.randf_range(4.0, 7.0))
@@ -1067,6 +2704,33 @@ func destroy_percent() -> float:
 ## Puts the whole map back: every cell, the support map and the gas barrels.
 ## Chunks restore in place, so the scene is not reloaded.
 func reset_map() -> void:
+	_crack_pending.clear()
+	_crack_hold = 0
+	_crack_removed.clear()
+	_crack_blocked_mat = 0
+	_crack_usec_total = 0
+	_crack_usec_max = 0
+	_crack_steps = 0
+	_rim_jobs.clear()
+	_rebar_jobs.clear()
+	_rebar_holds.clear()
+	_rebar_region_solid = 0
+	_rebar_region_rebar = 0
+	_rebar_region_cap = REBAR_REGION_MIN
+	_rebar_active_peak = 0
+	_rebar_window.clear()
+	_rebar_window_sweep_at = -1.0
+	_rim_dropped_total = 0
+	_rebar_held_total = 0
+	_rebar_dropped_total = 0
+	_load_last = {"base_lost": 0, "both_ends": 0, "sagging": 0}
+	_load_base_total = 0
+	_load_both_total = 0
+	_load_sag_total = 0
+	_load_usec_total = 0
+	_load_usec_max = 0
+	_load_passes = 0
+	_glass_last_carve = 0
 	for chunk in chunks:
 		chunk.restore_initial()
 	_grid = _initial_grid.duplicate()
@@ -1075,6 +2739,16 @@ func reset_map() -> void:
 	_damage.fill(0)
 	_cracked_total = 0
 	_rim_dust_cooldown = 0.0
+	_time = 0.0
+	_look_shader_at = -1.0
+	_look_jobs.clear()
+	_raw_pending.clear()
+	VoxelChunk.set_look_shader(0.0, look_quality())
+	_cracks.clear()
+	_crack_clock = 0
+	_crack_events = 0
+	_crack_broken = 0
+	_crack_reach = 0.0
 	_tint_queue.clear()
 	_tint_cursor = 0
 	destroyed_total = 0
