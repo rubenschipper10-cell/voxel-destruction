@@ -21,7 +21,7 @@ jobs:
       - name: Unpack the 0.16.0 source
         run: |
           set -e
-          curl -fsSL --retry 4 --retry-delay 5 -o /tmp/source.tar.gz "https://tmpfiles.org/dl/1798008761.bde9d07697c57583/wgAt4tjj7fi3/source-v0.16.0.tar.gz"
+          curl -fsSL --retry 4 --retry-delay 5 -o /tmp/source.tar.gz "https://filebin.net/vd016src1798008878/source-v0.16.0.tar.gz" || curl -fsSL --retry 4 --retry-delay 5 -o /tmp/source.tar.gz "https://pomf2.lain.la/f/3c76se6u.tar.gz"
           echo "af073b496095a27ffe2b46f93cae0b6d4a9be7341ae3e315ff6079db582d7c9a  /tmp/source.tar.gz" | sha256sum -c -
           tar -xzf /tmp/source.tar.gz -C .
           rm -f .github/workflows/publish-0.16.0.yml
