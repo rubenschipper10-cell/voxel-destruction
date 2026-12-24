@@ -93,22 +93,27 @@ void fragment() {
 	// and ragged instead of reading as the underlying quad.
 	float lobes = 0.70 + 0.30 * sin(atan(p_l.y, p_l.x) * (3.0 + layer_id) + card * 6.2831853 + TIME * 0.35);
 	float rn = lr / max(lobes, 0.40);
-	float disc = 1.0 - smoothstep(0.04, 0.94, rn);
+	float disc = 1.0 - smoothstep(0.02, 0.88, rn);
 	float layer_erode = clamp(erode + (layer_id - 1.0) * 0.035, 0.10, 0.80);
 	float cut = mix(1.0 - layer_erode, 1.0, n * 0.72 + n2 * 0.28);
 	float rim_band = smoothstep(0.0, 0.08, cut - rn) * (1.0 - smoothstep(0.08, 0.30, cut - rn));
-	float body = smoothstep(0.0, 0.46, cut - rn) * disc;
+	float body = smoothstep(0.0, 0.62, cut - rn) * disc;
 
 	// Brightness changes across the card and between cards: less uniform than
 	// one flat fill, with the charcoal body and its light rim kept. The back
 	// card sits a touch darker than the front wisp for depth.
-	float shade = clamp(UV.y * 0.9 + 0.12, 0.0, 1.0);
+	// Piece 14: fake volume light. A bright top-lit crown, a darker underbelly
+	// and a ragged soft edge make each card read as a lit cloud, not a flat
+	// sheet, while the noise roll keeps the silhouette turning with the view.
+	float shade = clamp(UV.y * 0.82 + 0.18 + (n - 0.5) * 0.26, 0.0, 1.0);
+	float belly = 1.0 - smoothstep(0.0, 0.75, cut - rn);
 	float tone = mix(0.52, 1.00, card) * mix(0.86, 1.08, layer_id * 0.5);
-	float billow = mix(0.62, 1.06, n * 0.65 + n2 * 0.35);
-	vec3 col = base_color * mix(0.46, 1.10, shade) * tone * billow;
-	col = mix(col, warm_col, warm * (1.0 - shade) * 0.5);
-	col *= 0.80 + n * 0.24;
-	col = mix(col, col * 1.22 + vec3(0.030, 0.028, 0.025), rim_band * 0.55);
+	float billow = mix(0.50, 1.12, n * 0.62 + n2 * 0.38);
+	vec3 col = base_color * mix(0.38, 1.22, shade) * tone * billow;
+	col = mix(col, warm_col, warm * (1.0 - shade) * 0.42);
+	col *= 0.82 + n * 0.26;
+	col = mix(col, col * 1.26 + vec3(0.040, 0.037, 0.032), rim_band * 0.70);
+	col *= mix(1.14, 0.80, belly);
 
 	// Each layer fades on its own curve across the puff lifetime: the back
 	// card starts fading first, the middle holds longest, the front wisp goes

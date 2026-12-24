@@ -32,6 +32,8 @@ var _collapse: Node
 var _started := false
 var _presets: Array[int] = [0, 1, 2, 3]
 var _wanted: Array[String] = []
+var _prefix := "look"
+var _res := Vector2i(960, 540)
 
 
 func _initialize() -> void:
@@ -39,11 +41,11 @@ func _initialize() -> void:
 	_main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(_main)
 	current_scene = _main
-	GameSettings.resolution = Vector2i(960, 540)
+	GameSettings.resolution = _res
 	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-	DisplayServer.window_set_size(Vector2i(960, 540))
-	root.size = Vector2i(960, 540)
-	root.content_scale_size = Vector2i(960, 540)
+	DisplayServer.window_set_size(_res)
+	root.size = _res
+	root.content_scale_size = _res
 	root.content_scale_factor = 1.0
 	Engine.max_physics_steps_per_frame = 8
 
@@ -55,6 +57,16 @@ func _parse_args() -> void:
 	while i < args.size():
 		if String(args[i]) == "--preset" and i + 1 < args.size():
 			wanted = String(args[i + 1]).to_lower()
+			i += 2
+			continue
+		if String(args[i]) == "--prefix" and i + 1 < args.size():
+			_prefix = String(args[i + 1])
+			i += 2
+			continue
+		if String(args[i]) == "--res" and i + 1 < args.size():
+			var wh := String(args[i + 1]).to_lower().split("x")
+			if wh.size() == 2:
+				_res = Vector2i(int(wh[0]), int(wh[1]))
 			i += 2
 			continue
 		if String(args[i]) == "--shot" and i + 1 < args.size():
@@ -135,11 +147,11 @@ func _run() -> void:
 
 
 func _apply_window_size() -> void:
-	GameSettings.resolution = Vector2i(960, 540)
+	GameSettings.resolution = _res
 	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-	DisplayServer.window_set_size(Vector2i(960, 540))
-	root.size = Vector2i(960, 540)
-	root.content_scale_size = Vector2i(960, 540)
+	DisplayServer.window_set_size(_res)
+	root.size = _res
+	root.content_scale_size = _res
 	root.content_scale_factor = 1.0
 
 
@@ -292,7 +304,7 @@ func _capture(tag: String, shot: String) -> void:
 		root.disable_3d = true
 		Engine.time_scale = 1.0
 		return
-	var path := "res://build/look_%s_%s.png" % [tag, shot]
+	var path := "res://build/%s_%s_%s.png" % [_prefix, tag, shot]
 	var err := image.save_png(path)
 	print("CAPTURE: shot=%s preset=%s %dx%d -> %s (%d)" % [
 		shot, tag, image.get_width(), image.get_height(), path, err,

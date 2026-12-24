@@ -16,8 +16,13 @@ uniform float erode = 0.55;
 uniform float softness = 0.55;
 uniform float heat = 1.0;
 uniform float alpha = 1.0;
+// Piece 7: burning-cell flames switch these on. Blast fire leaves them at 0
+// and keeps its approved look.
+uniform float core_boost = 0.0;
+uniform float age_tint = 0.0;
 
 varying vec3 particle_center;
+varying float life_frac;
 
 vec2 rot2(vec2 p, float a) {
 	float c = cos(a);
@@ -27,6 +32,7 @@ vec2 rot2(vec2 p, float a) {
 
 void vertex() {
 	particle_center = MODEL_MATRIX[3].xyz;
+	life_frac = clamp(INSTANCE_CUSTOM.y, 0.0, 1.0);
 	if (billboard) {
 		MODELVIEW_MATRIX = VIEW_MATRIX * mat4(
 			INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], MODEL_MATRIX[3]
@@ -77,6 +83,23 @@ void fragment() {
 	float luma = dot(base_color, vec3(0.30, 0.55, 0.15));
 	col = mix(col, vec3(1.0, 0.72, 0.36) * luma, 0.012 * (1.0 - smoothstep(0.0, 0.38, rn)));
 	col *= heat * (0.80 + n * 0.42);
+
+	// Piece 7: burning-cell flames. A tight yellow-white core sits inside the
+	// orange body; the outer rim and the oldest particles turn clear orange
+	// and deep orange-red, so the tips read against the core.
+	if (core_boost > 0.0) {
+		float young = 1.0 - smoothstep(0.30, 0.95, life_frac) * age_tint;
+		float core = exp(-rn * rn * 4.6) * young;
+		vec3 hot_col = vec3(1.0, 0.93, 0.62);
+		vec3 body_col = vec3(1.0, 0.50, 0.10);
+		vec3 tip_col = vec3(0.96, 0.27, 0.035);
+		vec3 grad = mix(body_col, tip_col, smoothstep(0.30, 0.95, life_frac));
+		grad = mix(grad, hot_col * 1.20, clamp(core * 0.95, 0.0, 1.0));
+		grad = mix(grad, tip_col * 0.92, smoothstep(0.56, 0.95, rn) * 0.75);
+		col = mix(col, grad * heat * (0.86 + n * 0.34), core_boost);
+		col += hot_col * core * core_boost * (0.34 + n * 0.20);
+		a *= mix(1.0, 1.18, (1.0 - smoothstep(0.10, 0.70, rn)) * core_boost);
+	}
 	ALBEDO = col;
-	ALPHA = a;
+	ALPHA = clamp(a, 0.0, 1.0);
 }

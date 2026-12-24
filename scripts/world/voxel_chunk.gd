@@ -74,6 +74,10 @@ var _cell_to_inst := PackedInt32Array()
 var _tile_bodies: Array[StaticBody3D] = []
 var _dirty_tiles := {}
 var _damaged_tiles := {}
+## Piece 11: tiles restored by reset_map. They go through the same one-tile
+## per frame flush as gameplay tiles, and their spare collision shapes are
+## freed once the tile is back to its pristine box count.
+var _reset_tiles := {}
 ## Solid-cell count per (y, z) row and an 8-bit solid mask per 8-cell X
 ## block. A big sphere carve uses them to skip empty air instead of walking
 ## every ball cell.
@@ -639,6 +643,36 @@ func _build_visuals() -> void:
 	add_child(_mmi)
 
 
+## Piece 11: rebuild the reset tiles near a world point at once, so the
+## player never stands on stale collision at the spawn point. Only the tiles
+## that overlap the small box are touched; the rest catch up in the budget
+## flush over the next frames.
+func flush_collision_near(center: Vector3, radius: float) -> void:
+	if _dirty_tiles.is_empty():
+		return
+	var ox := chunk_index.x * SIZE.x
+	var oz := chunk_index.y * SIZE.z
+	var lx0 := maxi(0, int(floor((center.x - radius) / CELL)) - ox)
+	var lx1 := mini(SIZE.x - 1, int(ceil((center.x + radius) / CELL)) - ox)
+	var ly0 := maxi(0, int(floor((center.y - radius) / CELL)))
+	var ly1 := mini(SIZE.y - 1, int(ceil((center.y + radius) / CELL)))
+	var lz0 := maxi(0, int(floor((center.z - radius) / CELL)) - oz)
+	var lz1 := mini(SIZE.z - 1, int(ceil((center.z + radius) / CELL)) - oz)
+	if lx1 < lx0 or ly1 < ly0 or lz1 < lz0:
+		return
+	var per_band := (SIZE.z / TILE) * _tile_count_x()
+	for band in range(ly0 / BAND, ly1 / BAND + 1):
+		for tz in range(lz0 / TILE, lz1 / TILE + 1):
+			for tx in range(lx0 / TILE, lx1 / TILE + 1):
+				var tile: int = band * per_band + tz * _tile_count_x() + tx
+				if not _dirty_tiles.has(tile):
+					continue
+				_dirty_tiles.erase(tile)
+				var prune := _reset_tiles.has(tile)
+				_reset_tiles.erase(tile)
+				_rebuild_tile(tile, prune)
+
+
 func _write_instance(inst: int, ci: int, x: int, y: int, z: int, mat: int) -> void:
 	var b := Basis.IDENTITY
 	_mm.set_instance_transform(inst, Transform3D(b, Vector3((x + 0.5) * CELL, (y + 0.5) * CELL, (z + 0.5) * CELL)))
@@ -689,10 +723,17 @@ func restore_initial() -> void:
 	if _initial_mm_buffer.size() > 0:
 		_mm.buffer = _initial_mm_buffer
 	_mm.visible_instance_count = _inst_total
+	# Piece 11: do not rebuild every hit collision tile in the reset call.
+	# A big fight leaves dozens of ragged tiles; building them all at once
+	# blocked the main thread for 40-130 ms. Queue them for the normal
+	# one-tile-per-frame budget flush instead, and prune spare shapes then.
 	_dirty_tiles.clear()
+	_reset_tiles.clear()
 	for tile in _damaged_tiles.keys():
-		_rebuild_tile(tile)
+		_dirty_tiles[tile] = true
+		_reset_tiles[tile] = true
 	_damaged_tiles.clear()
+	_flush_hold = 0
 
 
 # --- collision ---------------------------------------------------------------
@@ -832,7 +873,10 @@ func _process(_delta: float) -> void:
 			break
 		var tile: int = _dirty_tiles.keys()[0]
 		_dirty_tiles.erase(tile)
-		_rebuild_tile(tile)
+		var prune := _reset_tiles.has(tile)
+		if prune:
+			_reset_tiles.erase(tile)
+		_rebuild_tile(tile, prune)
 		done += 1
 	if Time.get_ticks_usec() - started > FLUSH_SLOW_USEC:
 		_flush_hold = FLUSH_SLOW_HOLD
@@ -840,7 +884,7 @@ func _process(_delta: float) -> void:
 
 
 ## Rebuilds the collision boxes of one tile with a greedy box merge.
-func _rebuild_tile(tile: int) -> void:
+func _rebuild_tile(tile: int, prune := false) -> void:
 	if tile < 0 or tile >= _tile_bodies.size():
 		return
 	FrameProfiler.enter("collision")
@@ -935,12 +979,18 @@ func _rebuild_tile(tile: int) -> void:
 				shape.disabled = false
 				used_shapes += 1
 
-	# Shapes no longer needed stay in place but switched off, so a rebuild
-	# does not churn nodes every time a wall is hit.
+	# Shapes no longer needed stay in place but switched off during gameplay,
+	# so a mid-fight rebuild does not churn nodes. A reset tile frees them:
+	# otherwise every crater pattern a tile ever had stays in the tree for
+	# the whole session and the node count only goes up.
 	for i in range(used_shapes, old_shapes.size()):
 		var spare := old_shapes[i] as CollisionShape3D
 		if spare != null:
-			spare.disabled = true
+			if prune:
+				spare.get_parent().remove_child(spare)
+				spare.queue_free()
+			else:
+				spare.disabled = true
 
 	var used := Time.get_ticks_usec() - started
 	max_rebuild_usec = maxi(max_rebuild_usec, used)

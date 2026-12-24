@@ -14,6 +14,7 @@ const WORLD_CELLS := Vector3i(
 	CHUNK_SIZE.z * CHUNK_COUNT.y
 )
 
+const ReactionRulesScript := preload("res://scripts/world/reaction_rules.gd")
 const GROUND_TOP := 1
 const UNKNOWN := 255
 const MAX_SUPPORT := 60
@@ -83,6 +84,11 @@ const SPAN := {
 }
 ## Same span table by material id, for the hot collapse path.
 const SPAN_BY_ID := [0.0, 20.0, 2.0, 10.0, 2.0, 6.0, 1.0]
+## Piece 38: load rank for the framed buildings. A heavier material can rest
+## on a lighter one only through a real frame: concrete floors take support
+## from concrete columns, not from brick infill, wood or glass. Rank 0 is air.
+const MAT_RANK := [0, 3, 2, 2, 1, 1, 1]
+const FRAMED_CONCRETE_SPAN := 40.0
 
 signal cells_destroyed(total: int)
 signal region_destroyed(box: AABB)
@@ -128,6 +134,24 @@ var _raw_mark_done := 0
 var _look_noise: FastNoiseLite
 var _initial_grid := PackedByteArray()
 var _initial_support := PackedByteArray()
+## Piece 38: framed building footprints, in cells (bit set) and in world
+## space for the whole-building support pass.
+var _framed := PackedByteArray()
+var framed_zones: Array[AABB] = []
+var framed_cores: Array = []
+## Piece 12: framed concrete support is cached per zone. The old pass ran a
+## full-zone breadth-first search on every collapse pass and built a new
+## Vector3i array for every concrete cell; it was 49-68 ms inside the support
+## bucket. The cache is rebuilt only when a concrete cell is removed, and a
+## cached pass writes only the cells the current support pass could touch.
+var _framed_cache: Array[PackedInt32Array] = []
+var _framed_cache_ver: PackedInt32Array = PackedInt32Array()
+var _framed_version := 1
+## Parallel lists of the global cell index and cache index for every framed
+## concrete cell in a zone, so a rebuilt cache writes only concrete cells
+## instead of walking the whole zone footprint again.
+var _framed_apply_gi: Array[PackedInt32Array] = []
+var _framed_apply_li: Array[PackedInt32Array] = []
 var _destroyed_above := 0
 var _cracks: Array[Dictionary] = []
 ## Piece 16: big blasts defer the rim crack pass so the blast frame does
@@ -179,6 +203,12 @@ var _load_usec_total := 0
 var _load_usec_max := 0
 var _load_passes := 0
 var _glass_last_carve := 0
+## Piece 13: reaction counters for the material gate.
+var _finish_plaster := 0
+var _finish_tile := 0
+var _framed_fronts := 0
+var _fire_weakened := 0
+var _front_kinds := {}
 var _rng := RandomNumberGenerator.new()
 var _gas_barrels: Array[Dictionary] = []
 var _quiet := false
@@ -196,6 +226,8 @@ func _ready() -> void:
 	_look_noise.frequency = 0.7
 	_look_noise.fractal_octaves = 2
 	_cells.resize(WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z)
+	_framed.resize(WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z)
+	_framed.fill(0)
 	_damage.resize(WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z)
 	_damage.fill(0)
 	CityGenerator.build(self)
@@ -580,6 +612,40 @@ func support_at_cell(gx: int, gy: int, gz: int) -> int:
 	return _support[_idx(gx, gy, gz)]
 
 
+## Piece 38: register a framed building. Inside it concrete floors take
+## support only from concrete (columns, core) and never from brick infill,
+## wood or glass. The world box is used for the full-building support pass
+## when a ground support is cut.
+func register_framed_zone(x0: int, y0: int, z0: int, x1: int, y1: int, z1: int, core: Array = []) -> void:
+	if _framed.size() != WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z:
+		_framed.resize(WORLD_CELLS.x * WORLD_CELLS.y * WORLD_CELLS.z)
+		_framed.fill(0)
+	for gz in range(maxi(0, z0), mini(WORLD_CELLS.z - 1, z1) + 1):
+		for gy in range(maxi(0, y0), mini(WORLD_CELLS.y - 1, y1) + 1):
+			for gx in range(maxi(0, x0), mini(WORLD_CELLS.x - 1, x1) + 1):
+				_framed[_idx(gx, gy, gz)] = 1
+	var lo := Vector3(float(x0) * CELL, float(y0) * CELL, float(z0) * CELL)
+	var hi := Vector3(float(x1 + 1) * CELL, float(y1 + 1) * CELL, float(z1 + 1) * CELL)
+	framed_zones.append(AABB(lo, hi - lo))
+	framed_cores.append(core.duplicate())
+	_framed_cache.append(PackedInt32Array())
+	_framed_cache_ver.append(0)
+	_framed_apply_gi.append(PackedInt32Array())
+	_framed_apply_li.append(PackedInt32Array())
+	_framed_version += 1
+
+
+## Support path step inside a framed building: support may flow from a
+## stronger material to a weaker one, never from brick/wood/glass up into
+## concrete.
+func _framed_bear(from_i: int, to_i: int) -> bool:
+	if _framed.is_empty():
+		return true
+	if _framed[from_i] == 0 and _framed[to_i] == 0:
+		return true
+	return MAT_RANK[_grid[to_i]] <= MAT_RANK[_grid[from_i]]
+
+
 ## Support is not one column. A cell hangs from every side that is connected to
 ## the ground, so a floor holds on its edges after its middle is gone. Its own
 ## weight above cuts the reach, and a single-side bridge cuts it more: a long
@@ -596,6 +662,11 @@ func is_supported_cell(gx: int, gy: int, gz: int) -> bool:
 		return false
 	var value := float(raw) + _strain[i]
 	var span: float = SPAN_BY_ID[mat] if mat >= 0 and mat < SPAN_BY_ID.size() else 4.0
+	if not _framed.is_empty() and _framed[i] != 0:
+		if mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD:
+			span = FRAMED_CONCRETE_SPAN
+		elif mat == VoxelMaterials.BRICK:
+			span = 6.0
 	var dmg := int(_damage[i])
 	if dmg > 0 and (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD or mat == VoxelMaterials.BRICK or mat == VoxelMaterials.ASPHALT):
 		span *= float(DAMAGE_SPAN[dmg])
@@ -707,24 +778,24 @@ func _update_support(box_min: Vector3i, box_max: Vector3i) -> void:
 				# A cell standing on a supported cell starts a new column.
 				if gy == box_min.y and gy > 0:
 					var below := i - xs
-					if _grid[below] != 0 and _support[below] < UNKNOWN:
+					if _grid[below] != 0 and _support[below] < UNKNOWN and _framed_bear(below, i):
 						best = _support[below] if _grid[below] == _grid[i] else 0
 				# Side cells of the box: one extra step.
 				if gx == box_min.x and gx > 0:
 					var west := i - 1
-					if _grid[west] != 0 and _support[west] < UNKNOWN:
+					if _grid[west] != 0 and _support[west] < UNKNOWN and _framed_bear(west, i):
 						best = mini(best, _support[west] + 1)
 				if gx == box_max.x and gx + 1 < xs:
 					var east := i + 1
-					if _grid[east] != 0 and _support[east] < UNKNOWN:
+					if _grid[east] != 0 and _support[east] < UNKNOWN and _framed_bear(east, i):
 						best = mini(best, _support[east] + 1)
 				if gz == box_min.z and gz > 0:
 					var north := i - layer
-					if _grid[north] != 0 and _support[north] < UNKNOWN:
+					if _grid[north] != 0 and _support[north] < UNKNOWN and _framed_bear(north, i):
 						best = mini(best, _support[north] + 1)
 				if gz == box_max.z and gz + 1 < WORLD_CELLS.z:
 					var south := i + layer
-					if _grid[south] != 0 and _support[south] < UNKNOWN:
+					if _grid[south] != 0 and _support[south] < UNKNOWN and _framed_bear(south, i):
 						best = mini(best, _support[south] + 1)
 				if best <= MAX_SUPPORT:
 					_support[i] = best
@@ -736,61 +807,248 @@ func _update_support(box_min: Vector3i, box_max: Vector3i) -> void:
 	_relax(queue, Vector3i(maxi(0, box_min.x - 6), maxi(0, box_min.y - 6), maxi(0, box_min.z - 6)),
 		Vector3i(mini(WORLD_CELLS.x - 1, box_max.x + 6), mini(WORLD_CELLS.y - 1, box_max.y + 6), mini(WORLD_CELLS.z - 1, box_max.z + 6)))
 	FrameProfiler.leave()
+	_apply_framed_concrete_support(box_min, box_max)
 
+
+## Piece 38: concrete floors and roofs inside a framed building take support
+## only through concrete from a grounded concrete cell (the core column and
+## the stair feet). Brick infill, wood runners and glass never carry them.
+## This runs over the whole footprint, so a slice pass still sees the core.
+##
+## Piece 12: the breadth-first result is cached per zone for the current
+## concrete layout. A pass rebuilds it only after a concrete cell was removed;
+## later passes copy the cached values for the band the support pass can touch.
+func _apply_framed_concrete_support(box_min: Vector3i, box_max: Vector3i) -> void:
+	if framed_zones.is_empty():
+		return
+	var xs := WORLD_CELLS.x
+	var ys := WORLD_CELLS.y
+	while _framed_cache.size() < framed_zones.size():
+		_framed_cache.append(PackedInt32Array())
+	while _framed_cache_ver.size() < framed_zones.size():
+		_framed_cache_ver.append(0)
+	while _framed_apply_gi.size() < framed_zones.size():
+		_framed_apply_gi.append(PackedInt32Array())
+		_framed_apply_li.append(PackedInt32Array())
+	for zi in framed_zones.size():
+		var zone: AABB = framed_zones[zi]
+		var zx0 := int(round(zone.position.x / CELL))
+		var zy0 := int(round(zone.position.y / CELL))
+		var zz0 := int(round(zone.position.z / CELL))
+		var zx1 := int(round(zone.end.x / CELL)) - 1
+		var zy1 := int(round(zone.end.y / CELL)) - 1
+		var zz1 := int(round(zone.end.z / CELL)) - 1
+		if box_max.x < zx0 or box_min.x > zx1 or box_max.y < zy0 or box_min.y > zy1 or box_max.z < zz0 or box_min.z > zz1:
+			continue
+		var bw := zx1 - zx0 + 1
+		var bh := zy1 - zy0 + 1
+		var bd := zz1 - zz0 + 1
+		var cache := _framed_cache[zi]
+		var recompute := cache.size() != bw * bh * bd or int(_framed_cache_ver[zi]) != _framed_version
+		if recompute:
+			cache = PackedInt32Array()
+			cache.resize(bw * bh * bd)
+			# -2 = not concrete, -1 = concrete not reached from the ground.
+			cache.fill(-2)
+			var queue: Array[int] = []
+			var apply_gi := PackedInt32Array()
+			var apply_li := PackedInt32Array()
+			for lz in bd:
+				var gz_base := xs * ys * (zz0 + lz)
+				for ly in bh:
+					var row_base := gz_base + xs * (zy0 + ly)
+					var li_row := bw * (ly + bh * lz)
+					for lx in bw:
+						var gi := row_base + zx0 + lx
+						if _grid[gi] != VoxelMaterials.CONCRETE:
+							continue
+						var li := lx + li_row
+						if ly == 0:
+							cache[li] = 0
+							queue.append(li)
+						else:
+							cache[li] = -1
+						if _framed[gi] != 0:
+							apply_gi.append(gi)
+							apply_li.append(li)
+			var head := 0
+			while head < queue.size():
+				var li: int = queue[head]
+				head += 1
+				var lx := li % bw
+				var t := li / bw
+				var ly := t % bh
+				var lz := t / bh
+				var d := cache[li] + 1
+				if lx > 0:
+					var ni := li - 1
+					if cache[ni] == -1:
+						cache[ni] = d
+						queue.append(ni)
+				if lx + 1 < bw:
+					var ni := li + 1
+					if cache[ni] == -1:
+						cache[ni] = d
+						queue.append(ni)
+				if ly > 0:
+					var ni := li - bw
+					if cache[ni] == -1:
+						cache[ni] = d
+						queue.append(ni)
+				if ly + 1 < bh:
+					var ni := li + bw
+					if cache[ni] == -1:
+						cache[ni] = d
+						queue.append(ni)
+				if lz > 0:
+					var ni := li - bw * bh
+					if cache[ni] == -1:
+						cache[ni] = d
+						queue.append(ni)
+				if lz + 1 < bd:
+					var ni := li + bw * bh
+					if cache[ni] == -1:
+						cache[ni] = d
+						queue.append(ni)
+			_framed_cache[zi] = cache
+			_framed_cache_ver[zi] = _framed_version
+			_framed_apply_gi[zi] = apply_gi
+			_framed_apply_li[zi] = apply_li
+		if recompute:
+			# A rebuilt cache writes the framed concrete cells it holds.
+			var agi: PackedInt32Array = _framed_apply_gi[zi]
+			var ali: PackedInt32Array = _framed_apply_li[zi]
+			for k in agi.size():
+				var dvw: int = cache[ali[k]]
+				_support[agi[k]] = UNKNOWN if dvw < 0 else mini(dvw, MAX_SUPPORT)
+			continue
+		# The support pass and its six-cell relax ring are the only places that
+		# can change support inside this zone. A cached pass writes only the
+		# band it could have changed.
+		var lx0 := maxi(0, box_min.x - 6 - zx0)
+		var lx1 := mini(bw - 1, box_max.x + 6 - zx0)
+		var ly0 := maxi(0, box_min.y - 6 - zy0)
+		var ly1 := mini(bh - 1, box_max.y + 6 - zy0)
+		var lz0 := maxi(0, box_min.z - 6 - zz0)
+		var lz1 := mini(bd - 1, box_max.z + 6 - zz0)
+		for lz in range(lz0, lz1 + 1):
+			var gz_base := xs * ys * (zz0 + lz)
+			for ly in range(ly0, ly1 + 1):
+				var row_base := gz_base + xs * (zy0 + ly)
+				var li_base := bw * (ly + bh * lz) + lx0
+				for lx in range(lx0, lx1 + 1):
+					var gi := row_base + zx0 + lx
+					if _framed[gi] == 0:
+						continue
+					var dv := cache[li_base + (lx - lx0)]
+					if dv == -2:
+						continue
+					_support[gi] = UNKNOWN if dv < 0 else mini(dv, MAX_SUPPORT)
 
 func _relax(queue: Array[int], low := Vector3i(-1, -1, -1), high := Vector3i(-1, -1, -1)) -> void:
+	# Piece 12: the old relax pass was a stack worklist that popped a cell
+	# every time a neighbour lowered its support, and called _framed_bear for
+	# every edge. A slice pass around a 6 x 4 x 6 cell box could push tens of
+	# thousands of pops; make that 50-60 ms under a slow host. This is the same
+	# least-fixpoint relaxation with a bucket queue over the 0..MAX_SUPPORT
+	# range: each cell is processed at its final value, and _framed_bear is
+	# inlined. Edge rules and bound checks match the old pass exactly.
 	var xs := WORLD_CELLS.x
 	var ys := WORLD_CELLS.y
 	var zs := WORLD_CELLS.z
 	var layer := xs * ys
 	var bounded := low.x >= 0
-	while not queue.is_empty():
-		var i: int = queue.pop_back()
-		var v: int = _support[i]
+	var lowx := low.x
+	var lowy := low.y
+	var lowz := low.z
+	var highx := high.x
+	var highy := high.y
+	var highz := high.z
+	var grid := _grid
+	var support := _support
+	var framed_on := not _framed.is_empty()
+	var framed := _framed
+	var buckets: Array = []
+	for _b in MAX_SUPPORT + 1:
+		buckets.append([])
+	for idx in queue:
+		var sv: int = support[idx]
+		if sv <= MAX_SUPPORT:
+			(buckets[sv] as Array).append(idx)
+	var d := 0
+	while d <= MAX_SUPPORT:
+		var bucket: Array = buckets[d]
+		if bucket.is_empty():
+			d += 1
+			continue
+		var i: int = bucket.pop_back()
+		if int(support[i]) != d:
+			continue
+		var cur := d
+		var mat_i: int = grid[i]
+		var rank_i: int = MAT_RANK[mat_i]
+		var fr_i: int = framed[i] if framed_on else 0
 		var x := i % xs
 		var t := i / xs
 		var y := t % ys
 		var z := t / ys
-
 		if y + 1 < ys:
 			# Same material carries the span up a column; a new material starts
 			# a fresh column (a metal vent on a concrete roof is supported).
 			var up := i + xs
-			if _grid[up] != 0 and (not bounded or (x >= low.x and x <= high.x and y + 1 <= high.y and z >= low.z and z <= high.z)):
-				var up_value := v if _grid[up] == _grid[i] else 0
-				if up_value < _support[up]:
-					_support[up] = up_value
-					queue.append(up)
-
-		var nv := v + 1
+			var gup: int = grid[up]
+			if gup != 0 and (not bounded or (x >= lowx and x <= highx and y + 1 <= highy and z >= lowz and z <= highz)):
+				var bear: bool = (not framed_on) or (fr_i == 0 and framed[up] == 0) or MAT_RANK[gup] <= rank_i
+				if bear:
+					var up_value := cur if gup == mat_i else 0
+					if up_value < int(support[up]):
+						support[up] = up_value
+						(buckets[up_value] as Array).append(up)
+						if up_value < cur:
+							d = up_value
+		var nv := cur + 1
 		if nv > MAX_SUPPORT:
 			continue
 		if y > 0:
 			var down := i - xs
-			if _grid[down] != 0 and (not bounded or (x >= low.x and x <= high.x and y - 1 >= low.y and z >= low.z and z <= high.z)) and nv < _support[down]:
-				_support[down] = nv
-				queue.append(down)
+			var gd: int = grid[down]
+			if gd != 0 and (not bounded or (x >= lowx and x <= highx and y - 1 >= lowy and z >= lowz and z <= highz)) \
+					and nv < int(support[down]) \
+					and ((not framed_on) or (fr_i == 0 and framed[down] == 0) or MAT_RANK[gd] <= rank_i):
+				support[down] = nv
+				(buckets[nv] as Array).append(down)
 		if x > 0:
 			var west := i - 1
-			if _grid[west] != 0 and (not bounded or (x - 1 >= low.x and z >= low.z and z <= high.z)) and nv < _support[west]:
-				_support[west] = nv
-				queue.append(west)
+			var gw: int = grid[west]
+			if gw != 0 and (not bounded or (x - 1 >= lowx and z >= lowz and z <= highz)) \
+					and nv < int(support[west]) \
+					and ((not framed_on) or (fr_i == 0 and framed[west] == 0) or MAT_RANK[gw] <= rank_i):
+				support[west] = nv
+				(buckets[nv] as Array).append(west)
 		if x + 1 < xs:
 			var east := i + 1
-			if _grid[east] != 0 and (not bounded or (x + 1 <= high.x and z >= low.z and z <= high.z)) and nv < _support[east]:
-				_support[east] = nv
-				queue.append(east)
+			var ge: int = grid[east]
+			if ge != 0 and (not bounded or (x + 1 <= highx and z >= lowz and z <= highz)) \
+					and nv < int(support[east]) \
+					and ((not framed_on) or (fr_i == 0 and framed[east] == 0) or MAT_RANK[ge] <= rank_i):
+				support[east] = nv
+				(buckets[nv] as Array).append(east)
 		if z > 0:
 			var north := i - layer
-			if _grid[north] != 0 and (not bounded or (x >= low.x and x <= high.x and z - 1 >= low.z)) and nv < _support[north]:
-				_support[north] = nv
-				queue.append(north)
+			var gn: int = grid[north]
+			if gn != 0 and (not bounded or (x >= lowx and x <= highx and z - 1 >= lowz)) \
+					and nv < int(support[north]) \
+					and ((not framed_on) or (fr_i == 0 and framed[north] == 0) or MAT_RANK[gn] <= rank_i):
+				support[north] = nv
+				(buckets[nv] as Array).append(north)
 		if z + 1 < zs:
 			var south := i + layer
-			if _grid[south] != 0 and (not bounded or (x >= low.x and x <= high.x and z + 1 <= high.z)) and nv < _support[south]:
-				_support[south] = nv
-				queue.append(south)
-
+			var gs: int = grid[south]
+			if gs != 0 and (not bounded or (x >= lowx and x <= highx and z + 1 <= highz)) \
+					and nv < int(support[south]) \
+					and ((not framed_on) or (fr_i == 0 and framed[south] == 0) or MAT_RANK[gs] <= rank_i):
+				support[south] = nv
+				(buckets[nv] as Array).append(south)
 
 # --- destruction -------------------------------------------------------------
 
@@ -965,6 +1223,8 @@ func _scan_slice(center: Vector3, reach: float, gz_begin: int, gz_end: int,
 								var widx := grid_base + lx
 								grid[widx] = 0
 								damage[widx] = 0
+								if m == VoxelMaterials.CONCRETE and not framed_zones.is_empty():
+									_framed_version += 1
 								raw_pending.append(widx)
 								positions.append(Vector3(xbase + lx * cell_size, ypos, zpos))
 								materials.append(m)
@@ -1005,6 +1265,8 @@ func _scan_slice(center: Vector3, reach: float, gz_begin: int, gz_end: int,
 											lists[cidx] = list
 										grid[widx] = 0
 										damage[widx] = 0
+										if mat == VoxelMaterials.CONCRETE and not framed_zones.is_empty():
+											_framed_version += 1
 										raw_pending.append(widx)
 										var bmat := mat * 3072 + row
 										row_bits[bmat] = row_bits[bmat] & ~(1 << lx)
@@ -1359,13 +1621,24 @@ func destroy_lines(center: Vector3, directions: Array[Vector3], length: float, r
 			dirs.append(d.normalized())
 	if dirs.is_empty() or length <= 0.0 or radius <= 0.0:
 		return _result(positions, materials)
-	var reach := maxf(length, glass_radius) + 1.0
-	var min_x := maxi(0, int(floor((center.x - reach) / CELL)))
-	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((center.x + reach) / CELL)))
-	var min_y := maxi(0, int(floor((center.y - reach) / CELL)))
-	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((center.y + reach) / CELL)))
-	var min_z := maxi(0, int(floor((center.z - reach) / CELL)))
-	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((center.z + reach) / CELL)))
+	# Piece 11: bound the scan by the line segment itself, not a cube around
+	# its start. The old reach box around center was 108 cells on every axis
+	# for the 26 m sonic line: 1.26 million cell checks and a ~95 ms main
+	# thread stall on every sonic shot. The segment box is the same set of
+	# cells to test, just without the empty space beside and behind the line.
+	var reach := maxf(radius, glass_radius) + 1.0
+	var lo := center
+	var hi := center
+	for d in dirs:
+		var end := center + d * length
+		lo = Vector3(minf(lo.x, end.x), minf(lo.y, end.y), minf(lo.z, end.z))
+		hi = Vector3(maxf(hi.x, end.x), maxf(hi.y, end.y), maxf(hi.z, end.z))
+	var min_x := maxi(0, int(floor((lo.x - reach) / CELL)))
+	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((hi.x + reach) / CELL)))
+	var min_y := maxi(0, int(floor((lo.y - reach) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((hi.y + reach) / CELL)))
+	var min_z := maxi(0, int(floor((lo.z - reach) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((hi.z + reach) / CELL)))
 	var radius_sq := radius * radius
 	var glass_sq := glass_radius * glass_radius
 
@@ -1435,6 +1708,7 @@ func collapse_box(box: AABB, max_cells: int) -> Dictionary:
 	var grid := _grid
 	var support := _support
 	var strain := _strain
+	var framed := _framed
 	var dmg_arr := _damage
 	var xs := WORLD_CELLS.x
 	var ys := WORLD_CELLS.y
@@ -1521,6 +1795,11 @@ func collapse_box(box: AABB, max_cells: int) -> Dictionary:
 				else:
 					var value := float(raw) + float(strain[i])
 					var span: float = SPAN_BY_ID[mat] if mat < SPAN_BY_ID.size() else 4.0
+					if not framed.is_empty() and framed[i] != 0:
+						if mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD:
+							span = FRAMED_CONCRETE_SPAN
+						elif mat == VoxelMaterials.BRICK:
+							span = 6.0
 					if dmg > 0 and (mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD or mat == VoxelMaterials.BRICK or mat == VoxelMaterials.ASPHALT):
 						span *= float(DAMAGE_SPAN[dmg])
 					if value > span:
@@ -1554,6 +1833,11 @@ func collapse_box(box: AABB, max_cells: int) -> Dictionary:
 					var force_load: bool = raw == UNKNOWN
 					if not force_load:
 						var span_lim: float = SPAN_BY_ID[mat] if mat < SPAN_BY_ID.size() else 4.0
+						if not framed.is_empty() and framed[i] != 0:
+							if mat == VoxelMaterials.CONCRETE or mat == VoxelMaterials.WOOD:
+								span_lim = FRAMED_CONCRETE_SPAN
+							elif mat == VoxelMaterials.BRICK:
+								span_lim = 6.0
 						force_load = float(raw) + float(strain[i]) > span_lim * 0.90
 					# 1. A column that lost its base drops.
 					if gy > GROUND_TOP and grid[i - xs] == 0:
@@ -1759,6 +2043,63 @@ func crack_removed_count() -> int:
 ## Piece 20: does this cell still lose support after the damage? Exposed
 ## faces, cells whose support path got worse than at load, and cells the
 ## support pass marked unsupported all qualify.
+## Piece 13: true when a concrete cell sits in a framed building zone.
+func _is_framed_cell(gx: int, gy: int, gz: int) -> bool:
+	if framed_zones.is_empty() or not in_bounds(gx, gy, gz):
+		return false
+	if _grid[_idx(gx, gy, gz)] != VoxelMaterials.CONCRETE:
+		return false
+	return int(_framed[_idx(gx, gy, gz)]) != 0
+
+
+## Piece 13: finish layer of a solid cell. A masonry floor top carries tile; a
+## masonry wall face carries plaster. The voxel material stays the same.
+func finish_at_cell(gx: int, gy: int, gz: int) -> String:
+	var mat := cell_material(gx, gy, gz)
+	if mat != VoxelMaterials.BRICK and mat != VoxelMaterials.CONCRETE:
+		return ""
+	if gy <= GROUND_TOP:
+		return ""
+	var above_air := cell_material(gx, gy + 1, gz) == 0
+	var below_solid := cell_material(gx, gy - 1, gz) != 0
+	var floor_top := above_air and below_solid
+	if _is_framed_cell(gx, gy, gz):
+		floor_top = false
+	var wall_face := cell_material(gx + 1, gy, gz) == 0 or cell_material(gx - 1, gy, gz) == 0 or cell_material(gx, gy, gz + 1) == 0 or cell_material(gx, gy, gz - 1) == 0
+	return ReactionRulesScript.finish_of(mat, wall_face, floor_top)
+
+
+## Piece 13: fire chars wood and weakens it at the same time. Stage 1 marks it
+## cracked, stage 2 badly cracked, so burnt wood breaks sooner.
+func weaken_cell(gx: int, gy: int, gz: int, level: int) -> bool:
+	if not in_bounds(gx, gy, gz):
+		return false
+	var i := _idx(gx, gy, gz)
+	if _grid[i] != VoxelMaterials.WOOD:
+		return false
+	var old := int(_damage[i])
+	var new_level := clampi(level, 0, MAX_DAMAGE)
+	if new_level <= old:
+		return false
+	_damage[i] = new_level
+	_mark_block_damage(gx, gy, gz, old, new_level)
+	if old == 0:
+		_cracked_total += 1
+	if _tint_queue.size() < TINT_QUEUE_MAX:
+		_tint_queue.append(Vector4(gx, gy, gz, new_level))
+	_fire_weakened += 1
+	return true
+
+
+## Piece 13: report for the reaction gate.
+func reaction_stats() -> Dictionary:
+	return {
+		"plaster": _finish_plaster, "tile": _finish_tile,
+		"framed_fronts": _framed_fronts, "fire_weakened": _fire_weakened,
+		"front_kinds": _front_kinds.duplicate(), "active_fronts": _cracks.size(),
+	}
+
+
 func _crack_losing_support(gx: int, gy: int, gz: int) -> bool:
 	if _is_exposed_cell(gx, gy, gz):
 		return true
@@ -1814,6 +2155,8 @@ func _take_cell(gx: int, gy: int, gz: int, positions: Array[Vector3], materials:
 	var mat := chunk.clear_global_cell(gx, gy, gz, old_dmg)
 	if mat == 0:
 		return
+	if mat == VoxelMaterials.CONCRETE and not framed_zones.is_empty():
+		_framed_version += 1
 	_grid[i] = 0
 	_damage[i] = 0
 	_raw_pending.append(i)
@@ -1834,6 +2177,8 @@ func _remove_cell(gx: int, gy: int, gz: int) -> int:
 	var mat := chunk.clear_global_cell(gx, gy, gz, old_dmg)
 	if mat == 0:
 		return 0
+	if mat == VoxelMaterials.CONCRETE and not framed_zones.is_empty():
+		_framed_version += 1
 	_grid[i] = 0
 	_damage[i] = 0
 	_raw_pending.append(i)
@@ -2331,6 +2676,12 @@ func _crack_rim(positions: Array[Vector3], materials := PackedByteArray(), bound
 		var level := mini(mark_cap, prev_level + 1)
 		_damage[i] = level
 		_mark_block_damage(c.x, c.y, c.z, prev_level, level)
+		if prev_level == 0:
+			match finish_at_cell(c.x, c.y, c.z):
+				"plaster":
+					_finish_plaster += 1
+				"tile":
+					_finish_tile += 1
 		if level == 1:
 			_cracked_total += 1
 		if _tint_queue.size() < TINT_QUEUE_MAX:
@@ -2369,7 +2720,7 @@ func _crack_rim(positions: Array[Vector3], materials := PackedByteArray(), bound
 		keys.append(((kc.x * 131 + kc.y * 17 + kc.z) << 24) + i)
 	keys.sort()
 	var stride := maxi(1, int(ceil(float(keys.size()) / float(CRACK_SEEDS_MAX))))
-	var seeds_by_mat := {}
+	var seeds_by_kind := {}
 	var seed_total := 0
 	for idx in range(0, keys.size(), stride):
 		if seed_total >= CRACK_SEEDS_MAX:
@@ -2378,29 +2729,43 @@ func _crack_rim(positions: Array[Vector3], materials := PackedByteArray(), bound
 		var mat := cell_material(cell.x, cell.y, cell.z)
 		if mat <= 0 or mat >= VoxelMaterials.COUNT:
 			continue
-		if int(CRACK_DEPTH[mat]) <= 0:
+		# Piece 13: the crack front uses the material rule row. Framed concrete
+		# gets the tight profile; plaster/tile are finish layers on the rim and
+		# the front still travels in the real wall material.
+		var kind := ReactionRulesScript.kind_for(mat, _is_framed_cell(cell.x, cell.y, cell.z))
+		var rule := ReactionRulesScript.profile(kind)
+		if int(rule["depth"]) <= 0:
 			continue
-		if not seeds_by_mat.has(mat):
-			seeds_by_mat[mat] = []
-		(seeds_by_mat[mat] as Array).append(cell)
+		if not seeds_by_kind.has(kind):
+			seeds_by_kind[kind] = []
+		(seeds_by_kind[kind] as Array).append(cell)
 		seed_total += 1
-	for mat in seeds_by_mat:
-		var seeds: Array = seeds_by_mat[mat]
+	for kind in seeds_by_kind:
+		var seeds: Array = seeds_by_kind[kind]
 		var first: Vector3i = seeds[0]
-		var mat_id := int(mat)
-		var step_s := float(CRACK_GROW_S[mat_id]) / float(maxi(1, int(CRACK_DEPTH[mat_id])))
+		var mat_id := ReactionRulesScript.material_for(String(kind))
+		var rule := ReactionRulesScript.profile(String(kind))
+		var depth := int(rule["depth"])
+		var step_s := float(rule["grow_s"]) / float(maxi(1, depth))
 		step_s = maxf(step_s, 0.05)
+		var max_r := front_radius
+		if max_r <= 0.0:
+			max_r = float(rule["spread_m"])
+		if String(kind) == "framed_concrete":
+			_framed_fronts += 1
+		_front_kinds[String(kind)] = int(_front_kinds.get(String(kind), 0)) + 1
 		var front := {
 			"mat": mat_id,
+			"kind": String(kind),
 			"axis": _crack_axis(first, mat_id),
 			"origin": center,
-			"depth": int(CRACK_DEPTH[mat_id]),
-			"break_wave": int(CRACK_BREAK_WAVE[mat_id]),
-			"branch": int(CRACK_BRANCH[mat_id]),
+			"depth": depth,
+			"break_wave": int(rule["break_wave"]),
+			"branch": int(rule["branch"]),
 			"budget": CRACK_FRONT_BUDGET,
 			"visited": {},
 			"entries": [],
-			"max_r": front_radius,
+			"max_r": max_r,
 			"final_max": front_final_max,
 			"signal_marks": front_signal,
 			"next_at": _time + step_s,
@@ -2701,6 +3066,13 @@ func destroy_percent() -> float:
 	return clampf(100.0 * float(_destroyed_above) / float(destroyable_total), 0.0, 100.0)
 
 
+## Rebuilds the collision tiles near a point right away (spawn safety after
+## reset). The other restored tiles catch up in the budgeted chunk flush.
+func flush_collision_near(pos: Vector3, radius := 2.5) -> void:
+	for chunk in chunks:
+		chunk.flush_collision_near(pos, radius)
+
+
 ## Puts the whole map back: every cell, the support map and the gas barrels.
 ## Chunks restore in place, so the scene is not reloaded.
 func reset_map() -> void:
@@ -2731,6 +3103,12 @@ func reset_map() -> void:
 	_load_usec_max = 0
 	_load_passes = 0
 	_glass_last_carve = 0
+	_finish_plaster = 0
+	_finish_tile = 0
+	_framed_fronts = 0
+	_fire_weakened = 0
+	_front_kinds.clear()
+	_framed_version += 1
 	for chunk in chunks:
 		chunk.restore_initial()
 	_grid = _initial_grid.duplicate()

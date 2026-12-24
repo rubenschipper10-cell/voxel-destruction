@@ -394,6 +394,11 @@ static func _hot_ramp() -> Texture2D:
 
 static var _detail_tex: ImageTexture
 static var _cloud_quad_mesh: QuadMesh
+## Piece 11: a small pool of cloud-card materials, built at load. The old path
+## made a new StandardMaterial3D for every cloud puff on the first HIGH/ULTRA
+## nuke frame (23+ new materials to upload and compile while playing).
+const CLOUD_MATS_WARM := 24
+static var _cloud_mat_free: Array[StandardMaterial3D] = []
 
 
 ## Piece 12: build the smoke detail texture, the shared cloud quad mesh and a
@@ -404,7 +409,17 @@ static func warm_up() -> void:
 	if _cloud_quad_mesh == null:
 		_cloud_quad_mesh = QuadMesh.new()
 		_cloud_quad_mesh.size = Vector2.ONE
-	_cloud_material(Color(0.5, 0.45, 0.42, 1.0), tex)
+	while _cloud_mat_free.size() < CLOUD_MATS_WARM:
+		_cloud_mat_free.append(_build_cloud_material(Color(0.5, 0.45, 0.42, 1.0), tex))
+
+
+## The first pooled cloud material, for the load-time warm draw. No cloud
+## puff has taken it yet, so the warm draw can hold it for two frames.
+static func warm_materials() -> Array[Material]:
+	var out: Array[Material] = []
+	if not _cloud_mat_free.is_empty():
+		out.append(_cloud_mat_free[0])
+	return out
 
 
 static func _hash2(ix: int, iy: int) -> float:
@@ -463,7 +478,7 @@ static func _smoke_detail_tex() -> ImageTexture:
 	return _detail_tex
 
 
-static func _cloud_material(col: Color, tex: Texture2D) -> StandardMaterial3D:
+static func _build_cloud_material(col: Color, tex: Texture2D) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -475,6 +490,21 @@ static func _cloud_material(col: Color, tex: Texture2D) -> StandardMaterial3D:
 	mat.disable_receive_shadows = true
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	return mat
+
+
+static func _take_cloud_material(col: Color, tex: Texture2D) -> StandardMaterial3D:
+	var mat: StandardMaterial3D = null
+	if _cloud_mat_free.is_empty():
+		mat = _build_cloud_material(col, tex)
+	else:
+		mat = _cloud_mat_free.pop_back()
+		mat.albedo_color = col
+	return mat
+
+
+static func _release_cloud_material(mat: StandardMaterial3D) -> void:
+	if mat != null and not _cloud_mat_free.has(mat) and _cloud_mat_free.size() < CLOUD_MATS_WARM * 2:
+		_cloud_mat_free.append(mat)
 
 
 ## Piece 12: layered billboards for the HIGH/ULTRA cap and stem. Every cloud
@@ -551,7 +581,7 @@ static func _cloud_quad(parent: Node3D, tex: Texture2D, pos: Vector3, size: Vect
 	if _cloud_quad_mesh == null:
 		_cloud_quad_mesh = QuadMesh.new()
 		_cloud_quad_mesh.size = Vector2.ONE
-	var mat := _cloud_material(col, tex)
+	var mat := _take_cloud_material(col, tex)
 	var mesh := MeshInstance3D.new()
 	mesh.name = "CloudPuff"
 	mesh.mesh = _cloud_quad_mesh
@@ -567,6 +597,7 @@ static func _cloud_quad(parent: Node3D, tex: Texture2D, pos: Vector3, size: Vect
 	var fade := mesh.create_tween()
 	fade.tween_interval(delay)
 	fade.tween_property(mat, "albedo_color:a", 0.0, fade_time)
+	fade.chain().tween_callback(_release_cloud_material.bind(mat))
 	if tree != null:
 		BlastFX.free_later(tree, mesh, delay + fade_time + 0.5)
 

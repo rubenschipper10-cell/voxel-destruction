@@ -38,6 +38,9 @@ const DEBRIS_VOICES := 10
 
 static var instance
 static var _cache := {}
+## Pitch multiplier for slow motion. 1.0 is normal; the game lowers it with the
+## slow motion ramp, so sounds made while the world is slowed sound deeper.
+static var pitch_mul := 1.0
 
 var _players: Array[AudioStreamPlayer3D] = []
 var _debris_players: Array[AudioStreamPlayer3D] = []
@@ -70,9 +73,26 @@ func _ready() -> void:
 	_fire_bed.stream = _cache["fire"]
 	_fire_bed.volume_db = -60.0
 	add_child(_fire_bed)
+	pitch_mul = 1.0
+	_apply_pitch()
 	if DisplayServer.get_name() != "headless":
 		_wind.play()
 		_fire_bed.play()
+
+
+## Sets the slow motion pitch multiplier (0.55 to 1.0). Cheap: it only stores
+## the value and sets the two loop players; new sounds read it when they play.
+static func set_slow_pitch(value: float) -> void:
+	pitch_mul = clampf(value, 0.5, 1.0)
+	if instance != null and is_instance_valid(instance):
+		instance._apply_pitch()
+
+
+func _apply_pitch() -> void:
+	if _wind != null:
+		_wind.pitch_scale = pitch_mul
+	if _fire_bed != null:
+		_fire_bed.pitch_scale = pitch_mul
 
 
 ## Plays one sound at a world position. Safe to call from anywhere.
@@ -177,7 +197,7 @@ func _play(name: String, pos: Vector3, volume_db: float, pitch: float) -> void:
 	player.stream = stream(wanted)
 	player.global_position = pos
 	player.volume_db = volume_db + randf_range(-1.5, 1.5)
-	player.pitch_scale = clampf(pitch * randf_range(0.94, 1.07), 0.45, 2.0)
+	player.pitch_scale = clampf(pitch * randf_range(0.94, 1.07) * pitch_mul, 0.45, 2.0)
 	player.play()
 	if debris:
 		_debris_start[player] = now
@@ -188,7 +208,7 @@ func _play(name: String, pos: Vector3, volume_db: float, pitch: float) -> void:
 		real.stream = REAL_BLASTS[randi() % REAL_BLASTS.size()]
 		real.global_position = pos
 		real.volume_db = volume_db - 5.0 + randf_range(-1.5, 1.0)
-		real.pitch_scale = clampf(pitch * randf_range(0.80, 0.96), 0.55, 1.4)
+		real.pitch_scale = clampf(pitch * randf_range(0.80, 0.96) * pitch_mul, 0.35, 1.4)
 		real.play()
 	FrameProfiler.leave()
 

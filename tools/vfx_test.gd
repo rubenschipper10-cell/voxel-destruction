@@ -496,6 +496,9 @@ func _cleanup_check() -> void:
 	if int(mid["nodes"]) <= 0:
 		push_error("vfx_test: cleanup batch built no effects")
 		_failed = true
+	# Piece 33: spreading fire keeps burning and lighting new cells well past
+	# 10 s, so put the test fire out now and let its transient effects drain.
+	_fire.call("reset")
 	await create_timer(10.2).timeout
 	var fin := _scan()
 	var ambient := _main.find_child("AmbientFX", true, false) as Node3D

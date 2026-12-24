@@ -12,8 +12,8 @@ extends RigidBody3D
 
 const PROP_SHADER := preload("res://shaders/prop.gdshader")
 const GLASS_SHADER := preload("res://shaders/prop_glass.gdshader")
-const WOOD_KINDS := ["crate", "fence", "table", "chair"]
-const METAL_KINDS := ["car", "barrel", "tanker", "lamp"]
+const WOOD_KINDS := ["crate", "fence", "table", "chair", "bench", "pallet", "planter", "gate", "hedge"]
+const METAL_KINDS := ["car", "barrel", "tanker", "lamp", "bin", "sign", "barrier", "bollard", "railing", "ac", "bikerack"]
 ## Burn progress (0..1 of the fuse) where wood turns brown and then black.
 const CHAR_BROWN_AT := 0.08
 const CHAR_BLACK_AT := 0.45
@@ -55,6 +55,10 @@ var _char_stage := 0.0
 var _glass_broken := 0.0
 var _glass_fx_done := false
 var _size := Vector3.ONE
+## Piece 13: prop reaction state (folded fence/rack, scattered hedge/litter).
+var _folded := false
+var _scattered := false
+var _fold_angle := 0.0
 
 
 func setup(manager: Node, kind_name: String, size: Vector3, color: Color, mass_kg: float, is_fuel: bool, round_shape := false) -> void:
@@ -85,13 +89,14 @@ func setup(manager: Node, kind_name: String, size: Vector3, color: Color, mass_k
 	_start_color = color
 	var metal := 0.15
 	var rough := 0.55
-	if kind in ["car", "tanker", "lamp", "barrel"]:
+	if kind in METAL_KINDS:
 		metal = 0.35 if kind != "tanker" else 0.45
 	if kind in WOOD_KINDS:
 		rough = 0.82
 	_material = _add_material(color, metal, rough, kind in WOOD_KINDS, Vector3.ZERO)
 	_mesh.material_override = _material
 	add_child(_mesh)
+	_add_detail_meshes(size)
 
 	var collider := CollisionShape3D.new()
 	collider.name = "PropCollider"
@@ -152,6 +157,10 @@ func reset_for_map() -> void:
 	angular_velocity = Vector3.ZERO
 	if _mesh != null:
 		_mesh.scale = Vector3.ONE
+		_mesh.rotation = Vector3.ZERO
+	_folded = false
+	_scattered = false
+	_fold_angle = 0.0
 	_scorch = 0.0
 	_scorch_dir = Vector3.ZERO
 	_dent_amt = 0.0
@@ -221,6 +230,14 @@ func take_hit(point: Vector3, strength: float) -> void:
 			_dent_metal(point, strength * 0.6, 0.3)
 			_break_glass(1.0, point)
 			_topple(point)
+		"fence", "gate", "railing", "bikerack":
+			# Piece 13: a thin fence, gate or metal rack folds at the hit and
+			# falls over instead of sliding away like a box.
+			_fold(point, strength)
+		"hedge", "litter", "planter":
+			# Piece 13: light street clutter scatters: it jumps, spins and
+			# tumbles away from the hit.
+			_scatter(point, strength)
 		_:
 			_push(point, strength)
 
@@ -282,6 +299,20 @@ func catch_fire() -> void:
 		_light.visible = true
 
 
+## Preset change: stop burning without exploding or hiding the prop. The char
+## mark stays as a look, the fire light goes back to its normal state.
+func extinguish() -> void:
+	if dead or not burning:
+		return
+	burning = false
+	_burn_t = 0.0
+	_fx_t = 0.0
+	_chain_fused = false
+	if _light != null:
+		_light.light_energy = _start_light
+		_light.visible = _start_light > 0.0
+
+
 func is_moving() -> bool:
 	return not freeze
 
@@ -299,6 +330,8 @@ func damage_state() -> Dictionary:
 		"glass_panes": _glass_meshes.size(),
 		"burning": burning,
 		"dead": dead,
+		"folded": _folded,
+		"scattered": _scattered,
 	}
 
 
@@ -314,6 +347,52 @@ func _push(point: Vector3, strength: float) -> void:
 	apply_torque_impulse(Vector3(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * mass * strength)
 	if _manager != null:
 		_manager.call("prop_moved", self)
+
+
+## Piece 13: fold a thin fence/rack prop at the hit and drop it over. The mesh
+## bends at once (visible fold) while the body gets a sideways kick and torque.
+func _fold(point: Vector3, strength: float) -> void:
+	var first := not _folded
+	_folded = true
+	_fold_angle = clampf(0.35 + strength * 0.45, 0.25, 1.05)
+	if _mesh != null:
+		_mesh.rotation = Vector3(_fold_angle, 0.0, (0.15 + 0.25 * strength) * (1.0 if global_position.x >= point.x else -1.0))
+	freeze = false
+	sleeping = false
+	var dir := global_position - point
+	dir.y = 0.0
+	if dir.length_squared() < 0.01:
+		dir = Vector3.RIGHT
+	dir = dir.normalized()
+	apply_central_impulse((dir * 1.3 + Vector3.UP * 0.35) * mass * (0.8 + strength))
+	var axis := Vector3(dir.z, 0.0, -dir.x)
+	apply_torque_impulse(axis * mass * (1.4 + strength))
+	if _manager != null:
+		_manager.call("prop_moved", self)
+		if first:
+			_manager.call("prop_folded", self)
+
+
+## Piece 13: scatter a hedge, litter patch or planter: strong push, upward pop
+## and spin away from the hit.
+func _scatter(point: Vector3, strength: float) -> void:
+	var first := not _scattered
+	_scattered = true
+	freeze = false
+	sleeping = false
+	var dir := global_position - point
+	dir.y = 0.0
+	if dir.length_squared() < 0.01:
+		dir = Vector3.RIGHT
+	dir = dir.normalized()
+	var side := Vector3(-dir.z, 0.0, dir.x)
+	var shove := dir * (2.6 + strength * 2.2) + side * randf_range(-1.0, 1.0) + Vector3.UP * (0.9 + strength * 1.2)
+	apply_central_impulse(shove * mass)
+	apply_torque_impulse(Vector3(randf_range(-1.0, 1.0), randf_range(-0.6, 0.6), randf_range(-1.0, 1.0)) * mass * (1.2 + strength))
+	if _manager != null:
+		_manager.call("prop_moved", self)
+		if first:
+			_manager.call("prop_scattered", self)
 
 
 func _topple(point: Vector3) -> void:
@@ -507,6 +586,94 @@ func _add_glass_pane(pane_size: Vector3, local_pos: Vector3, tint: Color, glow: 
 	if _glass_meshes.size() == 1:
 		_glass_anchor = local_pos
 	return pane
+
+
+## Piece 34: small extra meshes so benches, signs, planters, AC units and
+## grilles read as street detail, not plain boxes. They move and scorch with
+## the body through _add_material and are cleared by RESET MAP with it.
+func _add_detail_meshes(size: Vector3) -> void:
+	if kind == "bench":
+		var back_pos := Vector3(0.0, size.y * 0.55, -size.z * 0.38)
+		var back := MeshInstance3D.new()
+		back.name = "BenchBack"
+		var box := BoxMesh.new()
+		box.size = Vector3(size.x, size.y * 0.9, 0.07)
+		back.mesh = box
+		back.position = back_pos
+		back.material_override = _add_material(_start_color * 0.86, 0.0, 0.82, true, back_pos)
+		add_child(back)
+	elif kind == "sign":
+		var post_pos := Vector3(0.0, -size.y * 0.5 - 1.0, 0.0)
+		var post := MeshInstance3D.new()
+		post.name = "SignPost"
+		var box := BoxMesh.new()
+		box.size = Vector3(0.07, 2.0, 0.07)
+		post.mesh = box
+		post.position = post_pos
+		post.material_override = _add_material(Color(0.22, 0.23, 0.24), 0.4, 0.5, false, post_pos)
+		add_child(post)
+	elif kind == "planter":
+		var top_pos := Vector3(0.0, size.y * 0.5 + 0.05, 0.0)
+		var top := MeshInstance3D.new()
+		top.name = "PlanterGreen"
+		var box := BoxMesh.new()
+		box.size = Vector3(size.x * 0.86, 0.10, size.z * 0.70)
+		top.mesh = box
+		top.position = top_pos
+		top.material_override = _add_material(Color(0.25, 0.40, 0.21), 0.0, 0.9, false, top_pos)
+		add_child(top)
+	elif kind == "ac":
+		var grille_pos := Vector3(0.0, 0.0, size.z * 0.5 + 0.02)
+		var grille := MeshInstance3D.new()
+		grille.name = "AcGrille"
+		var box := BoxMesh.new()
+		box.size = Vector3(size.x * 0.72, size.y * 0.55, 0.03)
+		grille.mesh = box
+		grille.position = grille_pos
+		grille.material_override = _add_material(Color(0.16, 0.17, 0.18), 0.5, 0.45, false, grille_pos)
+		add_child(grille)
+	elif kind == "pallet":
+		var top_pos := Vector3(0.0, size.y * 0.5 + 0.035, 0.0)
+		var slats := MeshInstance3D.new()
+		slats.name = "PalletSlats"
+		var box := BoxMesh.new()
+		box.size = Vector3(size.x, 0.06, size.z * 0.85)
+		slats.mesh = box
+		slats.position = top_pos
+		slats.material_override = _add_material(_start_color * 0.88, 0.0, 0.85, true, top_pos)
+		add_child(slats)
+	elif kind == "bikerack":
+		for side in [-0.35, 0.35]:
+			var hoop_pos := Vector3(size.x * side, size.y * 0.35, 0.0)
+			var hoop := MeshInstance3D.new()
+			hoop.name = "BikeHoop"
+			var box := BoxMesh.new()
+			box.size = Vector3(0.06, size.y * 0.9, 0.45)
+			hoop.mesh = box
+			hoop.position = hoop_pos
+			hoop.material_override = _add_material(_start_color * 0.92, 0.45, 0.4, false, hoop_pos)
+			add_child(hoop)
+	elif kind == "gate":
+		var rail_pos := Vector3(0.0, size.y * 0.2, size.z * 0.5 + 0.02)
+		for dy in [-0.2, 0.2]:
+			var rail := MeshInstance3D.new()
+			rail.name = "GateRail"
+			var box := BoxMesh.new()
+			box.size = Vector3(size.x, 0.09, 0.07)
+			rail.mesh = box
+			rail.position = rail_pos + Vector3(0.0, dy, 0.0)
+			rail.material_override = _add_material(_start_color * 0.9, 0.0, 0.82, true, rail.position)
+			add_child(rail)
+	elif kind == "hedge":
+		var top_pos := Vector3(0.0, size.y * 0.5 + 0.04, 0.0)
+		var leaves := MeshInstance3D.new()
+		leaves.name = "HedgeLeaves"
+		var box := BoxMesh.new()
+		box.size = Vector3(size.x * 0.94, 0.18, size.z * 0.9)
+		leaves.mesh = box
+		leaves.position = top_pos
+		leaves.material_override = _add_material(Color(0.22, 0.37, 0.20), 0.0, 0.9, false, top_pos)
+		add_child(leaves)
 
 
 func _add_cabin(size: Vector3) -> void:

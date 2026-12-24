@@ -16,7 +16,7 @@ const GRENADE := preload("res://scripts/weapon/grenade.gd")
 const SINGULARITY := preload("res://scripts/weapon/singularity.gd")
 const TORPEDO := preload("res://scripts/weapon/tunnel_torpedo.gd")
 
-const REST := Vector3(0.26, -0.20, -0.42)
+const REST := Vector3(0.29, -0.29, -0.42)
 
 const HAMMER_RANGE := 2.9
 const HAMMER_RADIUS := 0.75
@@ -88,6 +88,10 @@ var active := 0
 var _cooldowns: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 var _reload_t: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 var _ammo: Array[int] = [-1, ROCKET_MAG, -1, NUKE_MAG, -1, CLUSTER_MAG, GRENADE_MAG, SING_MAG, TORP_MAG]
+## True while a reload must refill the magazine when it ends. The per-shot
+## timers set by nuke, cluster, singularity and torpedo leave it false, so they
+## stay a cooldown between shots until the magazine is empty.
+var _reload_full: Array[bool] = [false, false, false, false, false, false, false, false, false]
 var _charges: Array[Node3D] = []
 var _swing := 0.0
 var _kick := 0.0
@@ -98,14 +102,46 @@ var _singularity: Node3D = null
 var _torpedo: Node3D = null
 var _hud_tick := 0.0
 var _models: Array[Node3D] = []
+var _anim := "idle"
+var _anim_t := 0.0
+var _anim_dur := 0.0
+var _sway_t := 0.0
+var _bob_t := 0.0
+var _bob_amt := 0.0
+var _settle_t := SETTLE_TIME
+var _settle_amp := 0.0
+var _anim_parts: Array[Node3D] = []
+var _anim_rest: Array[Transform3D] = []
+var _player: CharacterBody3D = null
+var _part_rocket_mag: Node3D = null
+var _part_rocket_trigger: Node3D = null
+var _part_cluster_pod: Node3D = null
+var _part_cluster_trigger: Node3D = null
+var _part_c4_left: Node3D = null
+var _part_c4_button: Node3D = null
+var _part_grenade: Node3D = null
+var _part_grenade_lever: Node3D = null
+var _rest_rocket_mag := Transform3D.IDENTITY
+var _rest_rocket_trigger := Transform3D.IDENTITY
+var _rest_cluster_pod := Transform3D.IDENTITY
+var _rest_cluster_trigger := Transform3D.IDENTITY
+var _rest_c4_left := Transform3D.IDENTITY
+var _rest_c4_button := Transform3D.IDENTITY
+var _rest_grenade := Transform3D.IDENTITY
+var _rest_grenade_lever := Transform3D.IDENTITY
 var _hud: HUD = null
 
 var _metal: StandardMaterial3D
 var _dark: StandardMaterial3D
 var _accent: StandardMaterial3D
+var _polymer: StandardMaterial3D
+var _wood: StandardMaterial3D
+var _tape: StandardMaterial3D
+var _glass: StandardMaterial3D
 var _glow_blue: StandardMaterial3D
 var _glow_red: StandardMaterial3D
 var _glow_violet: StandardMaterial3D
+var _glow_orange: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -125,8 +161,9 @@ func _process(delta: float) -> void:
 		_reload_t[i] = maxf(0.0, _reload_t[i] - delta)
 		if _reload_t[i] <= 0.0:
 			var mag := int(MAG[i])
-			if mag > 0 and _ammo[i] <= 0:
+			if mag > 0 and (_reload_full[i] or _ammo[i] <= 0):
 				_ammo[i] = mag
+			_reload_full[i] = false
 			_sync_hud()
 	_swing = maxf(0.0, _swing - delta)
 	_kick = move_toward(_kick, 0.0, delta * 5.0)
@@ -134,7 +171,7 @@ func _process(delta: float) -> void:
 		_hammer_t = maxf(0.0, _hammer_t - delta)
 		if _hammer_t <= 0.0:
 			_hammer_hits = 0
-	_animate_model()
+	_animate_model(delta)
 
 	_hud_tick += delta
 	if _hud_tick >= 0.08:
@@ -170,13 +207,10 @@ func set_active(index: int) -> void:
 		return
 	if not _models.is_empty():
 		_models[active].visible = false
-		_models[active].rotation = Vector3.ZERO
-		_models[active].position = Vector3.ZERO
 	active = index
+	_reset_anim()
 	if not _models.is_empty():
 		_models[active].visible = true
-	_swing = 0.0
-	_kick = 0.0
 	_sync_hud()
 
 
@@ -214,10 +248,17 @@ func reset_all() -> void:
 	for i in _cooldowns.size():
 		_cooldowns[i] = 0.0
 		_reload_t[i] = 0.0
+		_reload_full[i] = false
 	for i in _ammo.size():
 		_ammo[i] = int(MAG[i])
+	_hammer_hits = 0
+	_hammer_t = 0.0
+	_hammer_point = Vector3.ZERO
+	_singularity = null
+	_torpedo = null
 	if active != 0:
 		set_active(0)
+	_reset_anim()
 	_sync_hud()
 
 
@@ -276,7 +317,7 @@ func reload_left() -> float:
 
 func _fire_hammer() -> void:
 	_swing = HAMMER_SWING
-	_kick = 1.0
+	_fire_feedback(1.0, "hammer_swing", HAMMER_SWING)
 	_cooldowns[0] = HAMMER_INTERVAL
 	_recoil(0.028)
 	var cam := _camera()
@@ -294,7 +335,7 @@ func _fire_hammer() -> void:
 		collider.call("prop_hit", point, forward, 1.0)
 		Sfx.play("hammer", point, 2.0)
 		var hit_normal: Vector3 = hit.get("normal", -forward)
-		var prop_mat := VoxelMaterials.METAL if (collider is PropBody and (collider as PropBody).kind in ["car", "barrel", "tanker", "lamp"]) else VoxelMaterials.WOOD
+		var prop_mat := VoxelMaterials.METAL if (collider is PropBody and (collider as PropBody).kind in ["car", "barrel", "tanker", "lamp", "bin", "sign", "barrier", "bollard", "railing", "ac"]) else VoxelMaterials.WOOD
 		if scene != null:
 			FXUtil.impact(scene, point, hit_normal, forward, prop_mat, 0.85)
 		_shake_at(point, 0.30, 6.0)
@@ -355,7 +396,7 @@ func _fire_rocket() -> void:
 		return
 	_cooldowns[1] = ROCKET_INTERVAL
 	_ammo[1] -= 1
-	_kick = 1.0
+	_fire_feedback(1.0, "fire_kick", KICK_TIME)
 	var cam := _camera()
 	var scene := get_tree().current_scene
 	if cam == null or scene == null:
@@ -386,6 +427,11 @@ func _start_reload(slot := -1) -> void:
 		_ammo[i] = mag
 	else:
 		_reload_t[i] = wait
+		_reload_full[i] = true
+		if i == 1:
+			_start_anim("rocket_reload", minf(wait, RELOAD_ANIM_CAP))
+		elif i == 5:
+			_start_anim("cluster_reload", minf(wait, RELOAD_ANIM_CAP))
 	_sync_hud()
 
 
@@ -411,6 +457,7 @@ func _fire_c4() -> void:
 	charge.global_position = point
 	charge.setup(normal)
 	_charges.append(charge)
+	_fire_feedback(0.35, "c4_place", C4_PLACE_TIME)
 	_sync_hud()
 
 
@@ -474,7 +521,7 @@ func _fire_nuke() -> void:
 		return
 	_ammo[3] -= 1
 	_reload_t[3] = NUKE_RELOAD
-	_kick = 1.0
+	_fire_feedback(1.0, "fire_kick", KICK_TIME)
 	var point: Vector3 = hit["position"]
 	var strike := NUKE_STRIKE.new()
 	scene.add_child(strike)
@@ -497,6 +544,7 @@ func _fire_sonic() -> void:
 	var origin := eye + forward * 0.6
 	var hit := _ray(origin, eye + forward * SONIC_RANGE)
 	_cooldowns[4] = SONIC_COOLDOWN
+	_fire_feedback(0.7, "fire_kick", KICK_TIME)
 	_recoil(0.02, randf_range(-0.002, 0.002))
 	var point := eye + forward * SONIC_RANGE
 	var normal := -forward
@@ -546,7 +594,7 @@ func _fire_cluster() -> void:
 		return
 	_ammo[5] -= 1
 	_reload_t[5] = CLUSTER_RELOAD
-	_kick = 1.0
+	_fire_feedback(1.0, "fire_kick", KICK_TIME)
 	var cam := _camera()
 	var scene := get_tree().current_scene
 	if cam == null or scene == null:
@@ -561,6 +609,8 @@ func _fire_cluster() -> void:
 	_muzzle_flash(origin, forward)
 	_recoil(0.035)
 	Sfx.play("rocket", origin, -6.0, 1.2)
+	if _ammo[5] <= 0:
+		_start_anim("cluster_reload", minf(CLUSTER_RELOAD, RELOAD_ANIM_CAP))
 
 
 # --- grenade -----------------------------------------------------------------
@@ -572,7 +622,7 @@ func _fire_grenade() -> void:
 		_start_reload(6)
 		return
 	_ammo[6] -= 1
-	_kick = 0.6
+	_fire_feedback(0.6, "grenade_throw", GRENADE_THROW_TIME)
 	var cam := _camera()
 	var scene := get_tree().current_scene
 	if cam == null or scene == null:
@@ -605,7 +655,7 @@ func _fire_singularity() -> void:
 	_ammo[7] -= 1
 	if _ammo[7] <= 0:
 		_reload_t[7] = SING_RELOAD
-	_kick = 1.0
+	_fire_feedback(1.0, "fire_kick", KICK_TIME)
 	var forward := -cam.global_basis.z
 	var origin := cam.global_position + forward * 0.75 + cam.global_basis.x * 0.08
 	var orb := SINGULARITY.new()
@@ -633,7 +683,7 @@ func _fire_torpedo() -> void:
 	_ammo[8] -= 1
 	if _ammo[8] <= 0:
 		_reload_t[8] = TORP_RELOAD
-	_kick = 1.0
+	_fire_feedback(1.0, "fire_kick", KICK_TIME)
 	var forward := -cam.global_basis.z
 	var origin := cam.global_position + forward * 0.8 + cam.global_basis.x * 0.10
 	var shell := TORPEDO.new()
@@ -801,40 +851,274 @@ func _cooldown_fraction() -> float:
 
 # --- view models -------------------------------------------------------------
 
-func _animate_model() -> void:
-	position = REST + Vector3(0.0, 0.0, _kick * 0.10)
-	rotation.x = _kick * 0.16
+## View model animation names. IdleSway and WalkBob run all the time; FireKick
+## and Settle play after a shot; the rest are the named weapon actions.
+const ANIMATION_NAMES := [
+	"IdleSway", "WalkBob", "FireKick", "Settle", "HammerSwing",
+	"LauncherReload", "ClusterReload", "C4PlacePress", "GrenadeThrow",
+]
+const ANIM_IDLE := "idle"
+const KICK_TIME := 0.30
+const SETTLE_TIME := 0.22
+const C4_PLACE_TIME := 0.42
+const GRENADE_THROW_TIME := 0.42
+const RELOAD_ANIM_CAP := 1.0
+
+
+## Starts a short view animation. The state names are the machine values that
+## active_animation() returns; ANIMATION_NAMES holds the names for the docs.
+func _start_anim(anim: String, duration: float) -> void:
+	_anim = anim
+	_anim_t = 0.0
+	_anim_dur = maxf(duration, 0.01)
+	if _part_grenade != null:
+		_part_grenade.visible = true
+
+
+func _finish_anim() -> void:
+	_anim = ANIM_IDLE
+	_anim_t = 0.0
+	_anim_dur = 0.0
+
+
+## Visual fire feedback only: kick, settle spring and the primary animation.
+func _fire_feedback(strength: float, anim: String, duration: float) -> void:
+	_kick = maxf(_kick, strength)
+	_settle_t = 0.0
+	_settle_amp = 0.016 + 0.020 * strength
+	if duration > 0.0:
+		_start_anim(anim, duration)
+
+
+## Clears every view animation state and puts the models back to rest.
+func _reset_anim() -> void:
+	_anim = ANIM_IDLE
+	_anim_t = 0.0
+	_anim_dur = 0.0
+	_sway_t = 0.0
+	_bob_t = 0.0
+	_bob_amt = 0.0
+	_settle_t = SETTLE_TIME
+	_settle_amp = 0.0
+	_swing = 0.0
+	_kick = 0.0
+	position = REST
+	rotation = Vector3.ZERO
+	for i in _anim_parts.size():
+		_anim_parts[i].transform = _anim_rest[i]
+	for model in _models:
+		model.position = Vector3.ZERO
+		model.rotation = Vector3.ZERO
+	if _part_grenade != null:
+		_part_grenade.visible = true
+
+
+## The nine animation names, for the model test and the docs.
+func animation_names() -> Array[String]:
+	var out: Array[String] = []
+	for entry in ANIMATION_NAMES:
+		out.append(str(entry))
+	return out
+
+
+## Current primary view animation state: idle, hammer_swing, fire_kick,
+## rocket_reload, cluster_reload, c4_place or grenade_throw.
+func active_animation() -> String:
+	return _anim
+
+
+func animation_time_left() -> float:
+	if _anim == ANIM_IDLE:
+		return 0.0
+	return maxf(0.0, _anim_dur - _anim_t)
+
+
+func _tick_anim(delta: float) -> void:
+	_sway_t += delta
+	_settle_t += delta
+	if _player == null or not is_instance_valid(_player):
+		_player = get_tree().get_first_node_in_group("player") as CharacterBody3D
+	var moving := false
+	if _player != null:
+		var flat := Vector2(_player.velocity.x, _player.velocity.z)
+		moving = _player.is_on_floor() and flat.length() > 0.35
+	_bob_amt = move_toward(_bob_amt, 1.0 if moving else 0.0, delta * 5.0)
+	if moving:
+		_bob_t += delta * 7.5
+	if _anim != ANIM_IDLE:
+		_anim_t += delta
+		if _anim_t >= _anim_dur:
+			_finish_anim()
+
+
+func _animate_model(delta: float) -> void:
+	_tick_anim(delta)
+	for i in _anim_parts.size():
+		_anim_parts[i].transform = _anim_rest[i]
+	if _part_grenade != null:
+		_part_grenade.visible = true
 	if _models.is_empty():
 		return
-	if active != 0:
-		return
 	var model := _models[active]
-	var t := 1.0 - _swing / HAMMER_SWING
-	var swing := sin(clampf(t, 0.0, 1.0) * PI)
-	model.rotation.x = -swing * 0.85
-	model.position.z = -swing * 0.10
+	model.position = Vector3.ZERO
+	model.rotation = Vector3.ZERO
+
+	# Idle sway and walk bob are small, so the weapon stays in the lower right
+	# and never reaches the aim point or the crosshair.
+	var sway_p := Vector3(sin(_sway_t * 1.15) * 0.004, sin(_sway_t * 0.85 + 0.7) * 0.005, 0.0)
+	var sway_r := Vector3(sin(_sway_t * 0.9) * 0.012, sin(_sway_t * 1.25 + 1.1) * 0.016, sin(_sway_t * 0.7) * 0.008)
+	var bob_p := Vector3(cos(_bob_t) * 0.006 * _bob_amt, absf(sin(_bob_t)) * 0.012 * _bob_amt, 0.0)
+	var settle := 0.0
+	if _settle_t < SETTLE_TIME:
+		var fade := 1.0 - _settle_t / SETTLE_TIME
+		settle = sin(_settle_t * 46.0) * _settle_amp * fade
+	position = REST + sway_p + bob_p + Vector3(0.0, 0.0, _kick * 0.075 + settle * 0.3)
+	rotation = Vector3(_kick * 0.14 + settle + sway_r.x, sway_r.y, sway_r.z)
+
+	match _anim:
+		"hammer_swing":
+			var t := clampf(_anim_t / _anim_dur, 0.0, 1.0)
+			# Small wind-up before the hit: the head lifts a little, then drives
+			# down through the aim arc and comes back to rest.
+			var wind := 0.0
+			if t < 0.22:
+				wind = sin((t / 0.22) * PI * 0.5)
+				model.rotation = Vector3(0.06 * wind, 0.0, 0.03 * wind)
+				model.position = Vector3(0.0, 0.006 * wind, 0.020 * wind)
+			else:
+				var u := (t - 0.22) / 0.78
+				var s := sin(u * PI)
+				var lift := 0.06 * (1.0 - s)
+				model.rotation = Vector3(lift - s * 0.92, 0.0, 0.03 * (1.0 - s) - s * 0.12)
+				model.position = Vector3(0.0, 0.006 * (1.0 - s) - s * 0.02, 0.020 * (1.0 - s) - s * 0.10)
+		"fire_kick":
+			var t := clampf(_anim_t / _anim_dur, 0.0, 1.0)
+			var s := sin(t * PI)
+			model.position = Vector3(0.0, 0.0, s * 0.022)
+			model.rotation = Vector3(-s * 0.05, 0.0, 0.0)
+			if active == 1 or active == 5:
+				var press := sin(clampf(t / 0.5, 0.0, 1.0) * PI)
+				if active == 1 and _part_rocket_trigger != null:
+					_part_rocket_trigger.position = _rest_rocket_trigger.origin + Vector3(0.0, 0.0, -0.006 * press)
+				elif active == 5 and _part_cluster_trigger != null:
+					_part_cluster_trigger.position = _rest_cluster_trigger.origin + Vector3(0.0, 0.0, -0.006 * press)
+		"rocket_reload":
+			_animate_rocket_reload(model)
+		"cluster_reload":
+			_animate_cluster_reload(model)
+		"c4_place":
+			_animate_c4_place(model)
+		"grenade_throw":
+			_animate_grenade_throw(model)
+
+
+func _animate_rocket_reload(model: Node3D) -> void:
+	var u := clampf(_anim_t / _anim_dur, 0.0, 1.0)
+	var out := sin(u * PI)
+	model.position = Vector3(-0.025 * out, -0.055 * out, 0.045 * out)
+	model.rotation = Vector3(0.22 * out, 0.10 * out, 0.14 * out)
+	if _part_rocket_mag != null:
+		var drop := sin(clampf((u - 0.18) / 0.52, 0.0, 1.0) * PI)
+		_part_rocket_mag.position = _rest_rocket_mag.origin + Vector3(0.0, -0.15 * drop, 0.04 * drop)
+		_part_rocket_mag.rotation = _rest_rocket_mag.basis.get_euler() + Vector3(-0.25 * drop, 0.0, 0.0)
+	if _part_rocket_trigger != null:
+		var pull := sin(clampf(u / 0.16, 0.0, 1.0) * PI)
+		_part_rocket_trigger.position = _rest_rocket_trigger.origin + Vector3(0.0, 0.0, -0.006 * pull)
+
+
+func _animate_cluster_reload(model: Node3D) -> void:
+	var u := clampf(_anim_t / _anim_dur, 0.0, 1.0)
+	var out := sin(u * PI)
+	model.position = Vector3(-0.02 * out, -0.05 * out, 0.04 * out)
+	model.rotation = Vector3(0.18 * out, 0.08 * out, 0.12 * out)
+	if _part_cluster_pod != null:
+		var drop := sin(clampf((u - 0.15) / 0.55, 0.0, 1.0) * PI)
+		_part_cluster_pod.position = _rest_cluster_pod.origin + Vector3(0.0, -0.11 * drop, 0.03 * drop)
+		_part_cluster_pod.rotation = _rest_cluster_pod.basis.get_euler() + Vector3(0.0, 0.0, 0.9 * drop)
+	if _part_cluster_trigger != null:
+		var pull := sin(clampf(u / 0.14, 0.0, 1.0) * PI)
+		_part_cluster_trigger.position = _rest_cluster_trigger.origin + Vector3(0.0, 0.0, -0.006 * pull)
+
+
+func _animate_c4_place(model: Node3D) -> void:
+	var u := clampf(_anim_t / _anim_dur, 0.0, 1.0)
+	var reach := sin(u * PI)
+	model.position = Vector3(0.0, -0.045 * reach, -0.15 * reach)
+	model.rotation = Vector3(0.12 * reach, -0.05 * reach, 0.0)
+	if _part_c4_left != null:
+		var lift := sin(clampf(u / 0.85, 0.0, 1.0) * PI)
+		_part_c4_left.position = _rest_c4_left.origin + Vector3(0.075 * lift, 0.045 * lift, -0.055 * lift)
+		_part_c4_left.rotation = _rest_c4_left.basis.get_euler() + Vector3(-0.20 * lift, 0.15 * lift, 0.0)
+	if _part_c4_button != null:
+		var press := clampf((u - 0.42) / 0.10, 0.0, 1.0) * clampf((0.88 - u) / 0.12, 0.0, 1.0)
+		_part_c4_button.position = _rest_c4_button.origin + Vector3(0.0, -0.012 * press, 0.0)
+
+
+func _animate_grenade_throw(model: Node3D) -> void:
+	var u := clampf(_anim_t / _anim_dur, 0.0, 1.0)
+	var wind := sin(clampf(u / 0.40, 0.0, 1.0) * PI * 0.5)
+	var go := clampf((u - 0.30) / 0.40, 0.0, 1.0)
+	model.position = Vector3(-0.025 * wind, 0.055 * wind - 0.10 * go, 0.07 * wind - 0.17 * go)
+	model.rotation = Vector3(-0.35 * wind + 0.65 * go, 0.10 * wind, 0.0)
+	if _part_grenade != null:
+		_part_grenade.visible = u < 0.62
+		_part_grenade.position = _rest_grenade.origin + Vector3(0.0, 0.02 * wind, -0.10 * go)
+		_part_grenade.rotation = _rest_grenade.basis.get_euler() + Vector3(0.5 * go, 0.0, 0.0)
+	if _part_grenade_lever != null:
+		var pop := sin(clampf((u - 0.30) / 0.30, 0.0, 1.0) * PI)
+		_part_grenade_lever.position = _rest_grenade_lever.origin + Vector3(0.035 * pop, 0.03 * pop, 0.0)
+		_part_grenade_lever.rotation = _rest_grenade_lever.basis.get_euler() + Vector3(0.0, 0.0, -0.8 * pop)
 
 
 func _make_materials() -> void:
 	_metal = StandardMaterial3D.new()
-	_metal.albedo_color = Color(0.13, 0.14, 0.16)
+	_metal.resource_name = "metal"
+	_metal.albedo_color = Color(0.42, 0.45, 0.48)
 	_metal.metallic = 0.85
-	_metal.roughness = 0.35
+	_metal.roughness = 0.32
 
 	_dark = StandardMaterial3D.new()
-	_dark.albedo_color = Color(0.07, 0.075, 0.085)
-	_dark.metallic = 0.3
-	_dark.roughness = 0.65
+	_dark.resource_name = "dark"
+	_dark.albedo_color = Color(0.09, 0.10, 0.11)
+	_dark.metallic = 0.6
+	_dark.roughness = 0.5
+
+	_polymer = StandardMaterial3D.new()
+	_polymer.resource_name = "polymer"
+	_polymer.albedo_color = Color(0.11, 0.13, 0.11)
+	_polymer.metallic = 0.0
+	_polymer.roughness = 0.82
+
+	_wood = StandardMaterial3D.new()
+	_wood.resource_name = "wood"
+	_wood.albedo_color = Color(0.42, 0.24, 0.11)
+	_wood.metallic = 0.0
+	_wood.roughness = 0.7
+
+	_tape = StandardMaterial3D.new()
+	_tape.resource_name = "tape"
+	_tape.albedo_color = Color(0.25, 0.24, 0.20)
+	_tape.metallic = 0.0
+	_tape.roughness = 0.95
+
+	_glass = StandardMaterial3D.new()
+	_glass.resource_name = "glass"
+	_glass.albedo_color = Color(0.55, 0.75, 0.85, 0.38)
+	_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_glass.metallic = 0.1
+	_glass.roughness = 0.08
 
 	_accent = StandardMaterial3D.new()
-	_accent.albedo_color = Color(0.85, 0.42, 0.12)
-	_accent.metallic = 0.4
-	_accent.roughness = 0.4
+	_accent.resource_name = "hazard"
+	_accent.albedo_color = Color(0.78, 0.40, 0.13)
+	_accent.metallic = 0.55
+	_accent.roughness = 0.38
 	_accent.emission_enabled = true
 	_accent.emission = Color(0.9, 0.35, 0.05)
-	_accent.emission_energy_multiplier = 0.6
+	_accent.emission_energy_multiplier = 0.35
 
 	_glow_blue = StandardMaterial3D.new()
+	_glow_blue.resource_name = "glow_blue"
 	_glow_blue.albedo_color = Color(0.35, 0.78, 0.95)
 	_glow_blue.emission_enabled = true
 	_glow_blue.emission = Color(0.30, 0.75, 1.0)
@@ -842,6 +1126,7 @@ func _make_materials() -> void:
 	_glow_blue.roughness = 0.2
 
 	_glow_red = StandardMaterial3D.new()
+	_glow_red.resource_name = "glow_red"
 	_glow_red.albedo_color = Color(0.85, 0.15, 0.12)
 	_glow_red.emission_enabled = true
 	_glow_red.emission = Color(1.0, 0.12, 0.08)
@@ -849,11 +1134,48 @@ func _make_materials() -> void:
 	_glow_red.roughness = 0.3
 
 	_glow_violet = StandardMaterial3D.new()
+	_glow_violet.resource_name = "glow_violet"
 	_glow_violet.albedo_color = Color(0.42, 0.20, 0.85)
 	_glow_violet.emission_enabled = true
 	_glow_violet.emission = Color(0.52, 0.16, 1.0)
 	_glow_violet.emission_energy_multiplier = 3.2
 	_glow_violet.roughness = 0.2
+
+	_glow_orange = StandardMaterial3D.new()
+	_glow_orange.resource_name = "glow_orange"
+	_glow_orange.albedo_color = Color(0.95, 0.55, 0.18)
+	_glow_orange.emission_enabled = true
+	_glow_orange.emission = Color(1.0, 0.45, 0.10)
+	_glow_orange.emission_energy_multiplier = 2.8
+	_glow_orange.roughness = 0.25
+
+
+func _track(node: Node3D) -> Node3D:
+	_anim_parts.append(node)
+	_anim_rest.append(node.transform)
+	return node
+
+
+func _part(parent: Node3D, part_name: String) -> Node3D:
+	var node := Node3D.new()
+	node.name = part_name
+	parent.add_child(node)
+	return node
+
+
+## Named parts the weapon model test looks up. Their names stay as Node3D
+## markers after the static meshes are merged per material.
+const NAMED_PARTS := [
+	"Hammer_Head", "Hammer_Face", "Hammer_Handle", "Hammer_Wrap_1", "Hammer_Palm", "Hammer_Fingers",
+	"Rocket_Tube", "Rocket_Grip", "Rocket_TriggerGuard", "Rocket_SightGlass", "Rocket_SightPost", "Rocket_Tip", "Rocket_MagBody", "Rocket_MagRound",
+	"C4_Brick_A", "C4_Brick_C", "C4_Tape_A", "C4_Timer", "C4_TimerScreen", "C4_Wire_A", "C4_Detonator", "C4_DetonatorButton", "C4_LeftHand",
+	"Nuke_Tube", "Nuke_BraceTop", "Nuke_BraceSideA", "Nuke_BraceSideB", "Nuke_Warhead", "Nuke_WarheadBand", "Nuke_MuzzleRing", "Nuke_Grip",
+	"Sonic_Body", "Sonic_Barrel", "Sonic_Ring_1", "Sonic_Ring_2", "Sonic_Ring_3", "Sonic_Ring_4", "Sonic_EmitterMouth", "Sonic_Grip",
+	"Cluster_Body", "Cluster_Collar", "Cluster_Tube_1", "Cluster_Tube_8", "Cluster_CenterLug", "Cluster_Grip",
+	"Grenade_Body", "Grenade_Band", "Grenade_Cap", "Grenade_LeverTop", "Grenade_LeverArm", "Grenade_PinRing", "Grenade_Pin", "Grenade_Palm",
+	"Sing_Core", "Sing_Coil_1", "Sing_Coil_2", "Sing_Coil_3", "Sing_Barrel", "Sing_Tank", "Sing_TankGlow", "Sing_Grip",
+	"Torp_Drill", "Torp_DrillCollar", "Torp_Fin_1", "Torp_Fin_2", "Torp_Fin_3", "Torp_Fin_4", "Torp_Nozzle", "Torp_ExhaustGlow", "Torp_Body", "Torp_Grip",
+]
 
 
 func _build_models() -> void:
@@ -872,152 +1194,404 @@ func _build_models() -> void:
 	_build_grenade(_models[6])
 	_build_singularity(_models[7])
 	_build_torpedo(_models[8])
+	_merge_models()
 	_models[active].visible = true
 
 
+## Bake every static part of one group into one mesh per material. Animated
+## parts and their pivots keep their own nodes, so the pose code is unchanged.
+func _merge_models() -> void:
+	var keep_markers := {}
+	for part_name in NAMED_PARTS:
+		keep_markers[str(part_name)] = true
+	for model in _models:
+		# Static parts sit directly under the model; animated pivots are tracked
+		# Node3D or MeshInstance3D nodes that stay separate.
+		_merge_group(model, model, keep_markers)
+		for anim in _anim_parts:
+			if anim != null and anim is Node3D and anim.get_parent() == model and not (anim is MeshInstance3D):
+				_merge_group(anim as Node3D, model, keep_markers)
+
+
+func _merge_group(container: Node3D, model: Node3D, keep_markers: Dictionary) -> void:
+	var buckets := {}
+	var tracked_mesh := {}
+	for anim in _anim_parts:
+		if anim != null and anim is MeshInstance3D:
+			tracked_mesh[anim] = true
+	for child in container.get_children():
+		if not (child is MeshInstance3D):
+			continue
+		if tracked_mesh.has(child):
+			continue
+		var mi := child as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		var mat := mi.material_override as Material
+		var key := String(mat.resource_name) if mat != null else "none"
+		if not buckets.has(key):
+			buckets[key] = {"mat": mat, "parts": []}
+		(buckets[key]["parts"] as Array).append(mi)
+	if buckets.is_empty():
+		return
+	for key in buckets.keys():
+		var bucket: Dictionary = buckets[key]
+		var parts: Array = bucket["parts"]
+		if parts.is_empty():
+			continue
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for entry in parts:
+			var mi := entry as MeshInstance3D
+			st.append_from(mi.mesh, 0, mi.transform)
+		var merged_mesh := st.commit()
+		var markers: Array = []
+		for entry in parts:
+			var mi := entry as MeshInstance3D
+			if keep_markers.has(String(mi.name)):
+				var marker := Node3D.new()
+				marker.name = String(mi.name)
+				marker.transform = container.transform * mi.transform
+				markers.append(marker)
+			container.remove_child(mi)
+			mi.queue_free()
+		for marker in markers:
+			model.add_child(marker)
+		var merged := MeshInstance3D.new()
+		merged.name = "Static_%s" % key
+		merged.mesh = merged_mesh
+		merged.material_override = bucket["mat"]
+		merged.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		container.add_child(merged)
+
+
+## Steel head, wood handle with tape grip and a gloved hand on the handle.
 func _build_hammer(model: Node3D) -> void:
-	_cylinder(model, 0.024, 0.52, Vector3(0.0, -0.04, -0.18), _dark, Vector3(90.0, 0.0, 0.0))
-	_box(model, Vector3(0.10, 0.13, 0.24), Vector3(0.0, 0.01, -0.44), _metal, Vector3(-12.0, 0.0, 0.0))
-	_box(model, Vector3(0.11, 0.03, 0.05), Vector3(0.0, 0.02, -0.33), _accent)
+	_cylinder(model, "Hammer_Handle", 0.022, 0.46, Vector3(0.0, -0.05, -0.17), _wood, Vector3(90.0, 0.0, 0.0))
+	for i in 3:
+		_cylinder(model, "Hammer_Wrap_%d" % (i + 1), 0.027, 0.04, Vector3(0.0, -0.05, -0.055 * float(i)), _tape, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Hammer_Head", Vector3(0.10, 0.12, 0.22), Vector3(0.0, 0.005, -0.44), _metal, Vector3(-10.0, 0.0, 0.0))
+	_box(model, "Hammer_Face", Vector3(0.112, 0.132, 0.035), Vector3(0.0, 0.01, -0.555), _metal, Vector3(-10.0, 0.0, 0.0))
+	_prism(model, "Hammer_Claw", Vector3(0.09, 0.10, 0.12), Vector3(0.0, 0.072, -0.335), _metal, Vector3(-30.0, 0.0, 0.0), 0.2)
+	_box(model, "Hammer_NeckBand", Vector3(0.075, 0.045, 0.035), Vector3(0.0, -0.01, -0.325), _accent, Vector3(-10.0, 0.0, 0.0))
+	_box(model, "Hammer_Palm", Vector3(0.085, 0.10, 0.10), Vector3(0.0, -0.085, -0.035), _polymer, Vector3(-10.0, 0.0, 0.0))
+	_box(model, "Hammer_Fingers", Vector3(0.095, 0.038, 0.085), Vector3(0.005, -0.13, -0.015), _polymer, Vector3(-10.0, 0.0, 8.0))
+	_capsule(model, "Hammer_Thumb", 0.018, 0.075, Vector3(0.042, -0.085, -0.06), _polymer, Vector3(0.0, 0.0, -55.0))
+	_capsule(model, "Hammer_Sleeve", 0.055, 0.20, Vector3(0.03, -0.16, 0.12), _polymer, Vector3(62.0, 0.0, 8.0))
 
 
+## Launcher: tube, receiver, grip, trigger guard, sight glass, rocket tip and
+## a magazine round that drops and returns on reload.
 func _build_rocket(model: Node3D) -> void:
-	_box(model, Vector3(0.17, 0.15, 0.34), Vector3(0.0, 0.0, 0.02), _metal)
-	_cylinder(model, 0.062, 0.36, Vector3(0.0, 0.01, -0.26), _metal, Vector3(90.0, 0.0, 0.0))
-	_box(model, Vector3(0.09, 0.17, 0.11), Vector3(0.0, -0.13, 0.12), _metal, Vector3(-12.0, 0.0, 0.0))
-	_cylinder(model, 0.07, 0.06, Vector3(0.0, 0.01, -0.45), _accent, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Rocket_Tube", 0.062, 0.52, Vector3(0.0, 0.01, -0.20), _dark, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Rocket_MuzzleRing", 0.075, 0.05, Vector3(0.0, 0.01, -0.46), _metal, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Rocket_RearRing", 0.072, 0.04, Vector3(0.0, 0.01, 0.06), _metal, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Rocket_Receiver", Vector3(0.15, 0.115, 0.16), Vector3(0.0, -0.005, -0.08), _polymer)
+	_box(model, "Rocket_HazardBand", Vector3(0.132, 0.018, 0.045), Vector3(0.0, 0.068, -0.26), _accent)
+	_box(model, "Rocket_Grip", Vector3(0.055, 0.15, 0.07), Vector3(0.0, -0.13, 0.03), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_torus(model, "Rocket_TriggerGuard", 0.026, 0.040, Vector3(0.0, -0.145, -0.01), _metal, Vector3(0.0, 90.0, 0.0))
+	var trigger := _box(model, "Rocket_Trigger", Vector3(0.016, 0.05, 0.018), Vector3(0.0, -0.105, -0.02), _metal, Vector3(18.0, 0.0, 0.0))
+	_part_rocket_trigger = _track(trigger)
+	_rest_rocket_trigger = trigger.transform
+	_box(model, "Rocket_SightBase", Vector3(0.055, 0.028, 0.075), Vector3(0.0, 0.085, -0.12), _dark)
+	_box(model, "Rocket_SightGlass", Vector3(0.040, 0.040, 0.010), Vector3(0.0, 0.112, -0.145), _glass)
+	_cylinder(model, "Rocket_SightPost", 0.005, 0.045, Vector3(0.0, 0.105, -0.055), _metal)
+	_cylinder(model, "Rocket_TipBody", 0.045, 0.10, Vector3(0.0, 0.01, -0.50), _polymer, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Rocket_Tip", 0.045, 0.11, Vector3(0.0, 0.01, -0.585), _accent, Vector3(-90.0, 0.0, 0.0), 0.0)
+	_sphere(model, "Rocket_TipFuse", 0.012, Vector3(0.0, 0.01, -0.60), _glow_orange)
+	_box(model, "Rocket_Palm", Vector3(0.075, 0.095, 0.095), Vector3(0.0, -0.19, 0.045), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Rocket_Fingers", Vector3(0.085, 0.038, 0.085), Vector3(0.005, -0.155, 0.005), _polymer, Vector3(-12.0, 0.0, 6.0))
+	_capsule(model, "Rocket_Thumb", 0.017, 0.07, Vector3(0.04, -0.13, 0.02), _polymer, Vector3(0.0, 0.0, -55.0))
+	var mag := _part(model, "Rocket_Mag")
+	_part_rocket_mag = _track(mag)
+	_rest_rocket_mag = mag.transform
+	_cylinder(mag, "Rocket_MagBody", 0.040, 0.22, Vector3(0.0, -0.095, -0.10), _metal, Vector3(90.0, 0.0, 0.0))
+	_cylinder(mag, "Rocket_MagRound", 0.032, 0.19, Vector3(0.0, -0.095, -0.115), _dark, Vector3(90.0, 0.0, 0.0))
 
 
+## C4: three olive brick blocks, two tape bands, timer with glass screen and
+## red LED, three wires, and a detonator with a press button in the left hand.
 func _build_c4(model: Node3D) -> void:
-	_box(model, Vector3(0.26, 0.13, 0.15), Vector3(0.0, -0.02, -0.22), _dark)
 	for i in 3:
-		_cylinder(model, 0.026, 0.14, Vector3(-0.07 + i * 0.07, 0.07, -0.22), _glow_red, Vector3(0.0, 0.0, 0.0))
-	_box(model, Vector3(0.07, 0.05, 0.07), Vector3(0.15, 0.02, -0.22), _metal)
-	_box(model, Vector3(0.09, 0.03, 0.04), Vector3(0.0, 0.13, -0.22), _accent)
+		_box(model, "C4_Brick_%s" % ["A", "B", "C"][i], Vector3(0.07, 0.10, 0.19), Vector3(-0.075 + 0.075 * float(i), 0.0, -0.21), _polymer)
+	_box(model, "C4_Tape_A", Vector3(0.235, 0.106, 0.035), Vector3(0.0, 0.0, -0.145), _tape)
+	_box(model, "C4_Tape_B", Vector3(0.235, 0.106, 0.035), Vector3(0.0, 0.0, -0.275), _tape)
+	_box(model, "C4_Timer", Vector3(0.085, 0.045, 0.12), Vector3(0.03, 0.075, -0.21), _dark)
+	_box(model, "C4_TimerScreen", Vector3(0.050, 0.010, 0.07), Vector3(0.03, 0.100, -0.21), _glass)
+	_sphere(model, "C4_TimerLed", 0.008, Vector3(0.082, 0.098, -0.17), _glow_red)
+	_cylinder(model, "C4_Wire_A", 0.005, 0.11, Vector3(-0.015, 0.065, -0.23), _glow_red, Vector3(0.0, 0.0, 70.0))
+	_cylinder(model, "C4_Wire_B", 0.005, 0.10, Vector3(-0.01, 0.085, -0.18), _dark, Vector3(60.0, 0.0, -30.0))
+	_cylinder(model, "C4_Wire_C", 0.005, 0.09, Vector3(-0.02, 0.075, -0.26), _glow_orange, Vector3(30.0, 0.0, 60.0))
+	var left := _part(model, "Hand_L")
+	_part_c4_left = _track(left)
+	_rest_c4_left = left.transform
+	_box(left, "C4_LeftHand", Vector3(0.065, 0.08, 0.075), Vector3(-0.20, -0.14, -0.16), _polymer, Vector3(0.0, 0.0, -15.0))
+	_box(left, "C4_LeftFingers", Vector3(0.075, 0.032, 0.065), Vector3(-0.185, -0.095, -0.135), _polymer, Vector3(0.0, 0.0, -15.0))
+	_box(left, "C4_Detonator", Vector3(0.05, 0.09, 0.055), Vector3(-0.20, -0.09, -0.165), _dark)
+	_cylinder(left, "C4_DetonatorAntenna", 0.004, 0.085, Vector3(-0.225, -0.005, -0.175), _metal)
+	_sphere(left, "C4_DetonatorLed", 0.008, Vector3(-0.175, -0.045, -0.14), _glow_red)
+	var button := _cylinder(left, "C4_DetonatorButton", 0.012, 0.018, Vector3(-0.20, -0.034, -0.165), _accent)
+	_part_c4_button = _track(button)
+	_rest_c4_button = button.transform
+	_box(model, "C4_RightPalm", Vector3(0.07, 0.085, 0.09), Vector3(0.09, -0.08, -0.02), _polymer, Vector3(-14.0, 0.0, 0.0))
+	_box(model, "C4_RightFingers", Vector3(0.08, 0.034, 0.08), Vector3(0.085, -0.055, -0.075), _polymer, Vector3(-14.0, 0.0, 8.0))
+	_capsule(model, "C4_RightThumb", 0.016, 0.065, Vector3(0.045, -0.04, -0.06), _polymer, Vector3(0.0, 0.0, 55.0))
 
 
-## A fat launcher with a hazard band and a wide muzzle.
+## Heavy nuke launcher: fat tube, three braces, warhead in the muzzle, sight,
+## two red charge lights, grips and a gloved hand.
 func _build_nuke(model: Node3D) -> void:
-	_box(model, Vector3(0.22, 0.20, 0.46), Vector3(0.0, -0.01, -0.05), _metal)
-	_cylinder(model, 0.115, 0.34, Vector3(0.0, 0.01, -0.36), _dark, Vector3(90.0, 0.0, 0.0))
-	_cylinder(model, 0.125, 0.07, Vector3(0.0, 0.01, -0.54), _accent, Vector3(90.0, 0.0, 0.0))
-	_box(model, Vector3(0.08, 0.05, 0.22), Vector3(0.14, 0.07, -0.02), _accent, Vector3(0.0, 0.0, 12.0))
-	for i in 3:
-		_cylinder(model, 0.016, 0.12, Vector3(-0.06 + i * 0.06, 0.12, -0.30), _glow_red, Vector3(0.0, 0.0, 0.0))
-	_box(model, Vector3(0.10, 0.16, 0.12), Vector3(0.0, -0.16, 0.14), _metal, Vector3(-12.0, 0.0, 0.0))
+	_cylinder(model, "Nuke_Tube", 0.105, 0.50, Vector3(0.0, 0.01, -0.22), _dark, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Nuke_MuzzleRing", 0.118, 0.06, Vector3(0.0, 0.01, -0.48), _metal, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Nuke_RearCap", 0.112, 0.05, Vector3(0.0, 0.01, 0.04), _metal, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Nuke_BraceTop", Vector3(0.24, 0.028, 0.075), Vector3(0.0, 0.095, -0.14), _metal)
+	_box(model, "Nuke_BraceSideA", Vector3(0.028, 0.21, 0.075), Vector3(-0.105, 0.0, -0.14), _metal)
+	_box(model, "Nuke_BraceSideB", Vector3(0.028, 0.21, 0.075), Vector3(0.105, 0.0, -0.14), _metal)
+	_sphere(model, "Nuke_Warhead", 0.082, Vector3(0.0, 0.01, -0.53), _metal, Vector3(1.0, 1.0, 1.35))
+	_cylinder(model, "Nuke_WarheadBand", 0.086, 0.045, Vector3(0.0, 0.01, -0.555), _accent, Vector3(90.0, 0.0, 0.0))
+	_sphere(model, "Nuke_WarheadFuze", 0.018, Vector3(0.0, 0.01, -0.635), _glow_red)
+	_box(model, "Nuke_SightBase", Vector3(0.06, 0.032, 0.12), Vector3(0.0, 0.115, -0.05), _dark)
+	_box(model, "Nuke_SightGlass", Vector3(0.044, 0.014, 0.05), Vector3(0.0, 0.132, -0.05), _glass)
+	_sphere(model, "Nuke_ChargeLightA", 0.012, Vector3(-0.055, 0.10, 0.0), _glow_red)
+	_sphere(model, "Nuke_ChargeLightB", 0.012, Vector3(0.055, 0.10, 0.0), _glow_red)
+	_box(model, "Nuke_Grip", Vector3(0.065, 0.17, 0.075), Vector3(0.0, -0.155, 0.08), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_torus(model, "Nuke_TriggerGuard", 0.028, 0.042, Vector3(0.0, -0.16, 0.03), _metal, Vector3(0.0, 90.0, 0.0))
+	_box(model, "Nuke_Trigger", Vector3(0.016, 0.05, 0.018), Vector3(0.0, -0.125, 0.04), _metal, Vector3(18.0, 0.0, 0.0))
+	_box(model, "Nuke_Foregrip", Vector3(0.05, 0.12, 0.06), Vector3(0.0, -0.13, -0.22), _polymer, Vector3(8.0, 0.0, 0.0))
+	_box(model, "Nuke_Palm", Vector3(0.08, 0.10, 0.10), Vector3(0.0, -0.215, 0.09), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Nuke_Fingers", Vector3(0.09, 0.04, 0.09), Vector3(0.004, -0.18, 0.045), _polymer, Vector3(-12.0, 0.0, 6.0))
+	_capsule(model, "Nuke_Thumb", 0.018, 0.075, Vector3(0.045, -0.155, 0.06), _polymer, Vector3(0.0, 0.0, -55.0))
 
 
+## Sonic gun: body, rail, barrel, four stacked emitter rings that step outward,
+## a glowing mouth and cell, gauge, grip and hand.
 func _build_sonic(model: Node3D) -> void:
-	_cylinder(model, 0.09, 0.30, Vector3(0.0, -0.02, -0.18), _metal, Vector3(90.0, 0.0, 0.0))
-	var dish := MeshInstance3D.new()
-	var cone := CylinderMesh.new()
-	cone.top_radius = 0.17
-	cone.bottom_radius = 0.07
-	cone.height = 0.16
-	dish.mesh = cone
-	dish.material_override = _metal
-	dish.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	dish.position = Vector3(0.0, -0.02, -0.36)
-	dish.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	model.add_child(dish)
-	_cylinder(model, 0.13, 0.02, Vector3(0.0, -0.02, -0.45), _glow_blue, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Sonic_Body", Vector3(0.14, 0.13, 0.32), Vector3(0.0, -0.01, -0.05), _dark)
+	_box(model, "Sonic_Rail", Vector3(0.05, 0.024, 0.26), Vector3(0.0, 0.068, -0.08), _metal)
+	_cylinder(model, "Sonic_Barrel", 0.042, 0.28, Vector3(0.0, -0.01, -0.30), _metal, Vector3(90.0, 0.0, 0.0))
+	for i in 4:
+		_torus(model, "Sonic_Ring_%d" % (i + 1), 0.038, 0.064 + 0.014 * float(i), Vector3(0.0, -0.01, -0.20 - 0.07 * float(i)), _metal, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Sonic_EmitterMouth", 0.072, 0.03, Vector3(0.0, -0.01, -0.465), _glow_blue, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Sonic_Gauge", Vector3(0.035, 0.012, 0.075), Vector3(0.045, 0.046, -0.09), _glass)
+	_cylinder(model, "Sonic_Cell", 0.022, 0.11, Vector3(0.047, 0.03, 0.06), _glow_blue, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Sonic_Grip", Vector3(0.055, 0.15, 0.07), Vector3(0.0, -0.115, 0.02), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_torus(model, "Sonic_TriggerGuard", 0.024, 0.037, Vector3(0.0, -0.12, -0.045), _metal, Vector3(0.0, 90.0, 0.0))
+	_box(model, "Sonic_Trigger", Vector3(0.015, 0.045, 0.016), Vector3(0.0, -0.095, -0.035), _metal, Vector3(18.0, 0.0, 0.0))
+	_box(model, "Sonic_Palm", Vector3(0.075, 0.095, 0.095), Vector3(0.0, -0.18, 0.035), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Sonic_Fingers", Vector3(0.085, 0.036, 0.08), Vector3(0.005, -0.15, 0.0), _polymer, Vector3(-12.0, 0.0, 6.0))
+	_capsule(model, "Sonic_Thumb", 0.017, 0.07, Vector3(0.04, -0.12, 0.02), _polymer, Vector3(0.0, 0.0, -55.0))
 
 
-## A fat multi-tube pod for the cluster shells.
+## Cluster launcher: body and collar, a pod of eight tubes around a centre lug
+## that drops and rolls on reload, hazard band, sight, grips and hand.
 func _build_cluster(model: Node3D) -> void:
-	_box(model, Vector3(0.24, 0.20, 0.30), Vector3(0.0, -0.01, -0.12), _metal)
-	for i in 3:
-		for j in 3:
-			if i == 1 and j == 1:
-				continue
-			_cylinder(model, 0.035, 0.20, Vector3(-0.07 + i * 0.07, -0.06 + j * 0.06, -0.34), _dark, Vector3(90.0, 0.0, 0.0))
-	_box(model, Vector3(0.20, 0.03, 0.06), Vector3(0.0, 0.09, -0.24), _accent)
-	_box(model, Vector3(0.08, 0.14, 0.11), Vector3(0.0, -0.15, 0.04), _metal, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Cluster_Body", Vector3(0.22, 0.19, 0.30), Vector3(0.0, 0.0, -0.08), _metal)
+	_box(model, "Cluster_Collar", Vector3(0.24, 0.21, 0.05), Vector3(0.0, 0.0, -0.215), _dark)
+	var pod := _part(model, "Pod")
+	_part_cluster_pod = _track(pod)
+	_rest_cluster_pod = pod.transform
+	var tube_positions: Array[Vector2] = [
+		Vector2(-0.065, -0.06), Vector2(0.0, -0.06), Vector2(0.065, -0.06),
+		Vector2(-0.065, 0.0), Vector2(0.065, 0.0),
+		Vector2(-0.065, 0.06), Vector2(0.0, 0.06), Vector2(0.065, 0.06),
+	]
+	for i in tube_positions.size():
+		var p := tube_positions[i]
+		_cylinder(pod, "Cluster_Tube_%d" % (i + 1), 0.033, 0.21, Vector3(p.x, p.y, -0.335), _dark, Vector3(90.0, 0.0, 0.0))
+	_cylinder(pod, "Cluster_CenterLug", 0.030, 0.16, Vector3(0.0, 0.0, -0.33), _metal, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Cluster_HazardBand", Vector3(0.225, 0.028, 0.05), Vector3(0.0, 0.088, -0.13), _accent)
+	_box(model, "Cluster_SightBase", Vector3(0.045, 0.026, 0.075), Vector3(0.0, 0.106, -0.10), _dark)
+	_box(model, "Cluster_SightGlass", Vector3(0.034, 0.030, 0.010), Vector3(0.0, 0.132, -0.12), _glass)
+	_box(model, "Cluster_Grip", Vector3(0.06, 0.15, 0.07), Vector3(0.0, -0.145, 0.05), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_torus(model, "Cluster_TriggerGuard", 0.025, 0.038, Vector3(0.0, -0.155, 0.0), _metal, Vector3(0.0, 90.0, 0.0))
+	var trigger := _box(model, "Cluster_Trigger", Vector3(0.016, 0.05, 0.018), Vector3(0.0, -0.12, 0.0), _metal, Vector3(18.0, 0.0, 0.0))
+	_part_cluster_trigger = _track(trigger)
+	_rest_cluster_trigger = trigger.transform
+	_box(model, "Cluster_Foregrip", Vector3(0.05, 0.11, 0.06), Vector3(0.0, -0.13, -0.17), _polymer, Vector3(8.0, 0.0, 0.0))
+	_box(model, "Cluster_Palm", Vector3(0.078, 0.095, 0.095), Vector3(0.0, -0.205, 0.06), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Cluster_Fingers", Vector3(0.088, 0.036, 0.085), Vector3(0.004, -0.17, 0.015), _polymer, Vector3(-12.0, 0.0, 6.0))
+	_capsule(model, "Cluster_Thumb", 0.017, 0.07, Vector3(0.042, -0.14, 0.035), _polymer, Vector3(0.0, 0.0, -55.0))
 
 
-## A small round grenade held in the hand, with a bright pin ring.
+## Grenade: round green body with a metal band, cap, lever, pin and pin ring,
+## held in a gloved hand that winds up and throws.
 func _build_grenade(model: Node3D) -> void:
-	var shell := SphereMesh.new()
-	shell.radius = 0.075
-	shell.height = 0.15
-	shell.radial_segments = 12
-	shell.rings = 6
-	var ball := MeshInstance3D.new()
-	ball.mesh = shell
-	ball.material_override = _dark
-	ball.position = Vector3(0.0, -0.01, -0.30)
-	ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	model.add_child(ball)
-	_box(model, Vector3(0.045, 0.03, 0.045), Vector3(0.0, 0.07, -0.30), _metal)
-	_cylinder(model, 0.045, 0.012, Vector3(0.0, 0.095, -0.30), _accent, Vector3(0.0, 0.0, 0.0))
-	_box(model, Vector3(0.06, 0.05, 0.10), Vector3(0.0, -0.09, -0.22), _metal, Vector3(-18.0, 0.0, 0.0))
+	var gre := _part(model, "Grenade")
+	_part_grenade = _track(gre)
+	_rest_grenade = gre.transform
+	_sphere(gre, "Grenade_Body", 0.068, Vector3(0.0, -0.01, -0.29), _polymer, Vector3(1.0, 1.15, 1.0))
+	_cylinder(gre, "Grenade_Band", 0.069, 0.018, Vector3(0.0, -0.01, -0.29), _metal)
+	_cylinder(gre, "Grenade_Cap", 0.027, 0.04, Vector3(0.0, 0.068, -0.29), _metal)
+	_box(gre, "Grenade_LeverTop", Vector3(0.058, 0.014, 0.03), Vector3(0.022, 0.086, -0.29), _metal)
+	var lever := _box(gre, "Grenade_LeverArm", Vector3(0.016, 0.095, 0.03), Vector3(0.052, 0.035, -0.29), _metal, Vector3(0.0, 0.0, -7.0))
+	_part_grenade_lever = _track(lever)
+	_rest_grenade_lever = lever.transform
+	_torus(gre, "Grenade_PinRing", 0.018, 0.029, Vector3(0.092, 0.086, -0.285), _metal, Vector3(90.0, 0.0, 0.0))
+	_cylinder(gre, "Grenade_Pin", 0.004, 0.06, Vector3(0.063, 0.086, -0.29), _metal, Vector3(0.0, 0.0, 90.0))
+	_box(model, "Grenade_Palm", Vector3(0.08, 0.095, 0.09), Vector3(0.0, -0.085, -0.205), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Grenade_Fingers", Vector3(0.095, 0.034, 0.07), Vector3(0.0, -0.052, -0.235), _polymer, Vector3(-18.0, 0.0, 6.0))
+	_capsule(model, "Grenade_Thumb", 0.017, 0.07, Vector3(-0.055, -0.055, -0.25), _polymer, Vector3(0.0, 0.0, 55.0))
+	_capsule(model, "Grenade_Sleeve", 0.052, 0.17, Vector3(0.025, -0.14, -0.10), _polymer, Vector3(62.0, 0.0, 8.0))
 
 
-## A dark ring launcher with a violet orb floating in the mouth.
+## Singularity device: body, barrel, muzzle ring, three copper coils, violet
+## core in the mouth, glass tank with a glow inside, grip and hand.
 func _build_singularity(model: Node3D) -> void:
-	_box(model, Vector3(0.18, 0.16, 0.34), Vector3(0.0, -0.01, 0.0), _metal)
-	_cylinder(model, 0.12, 0.22, Vector3(0.0, 0.0, -0.30), _dark, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Sing_Body", Vector3(0.16, 0.15, 0.34), Vector3(0.0, 0.0, -0.01), _metal)
+	_cylinder(model, "Sing_Barrel", 0.10, 0.22, Vector3(0.0, 0.0, -0.30), _dark, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Sing_MuzzleRing", 0.115, 0.045, Vector3(0.0, 0.0, -0.42), _metal, Vector3(90.0, 0.0, 0.0))
 	for i in 3:
-		var a := TAU * float(i) / 3.0
-		_box(model, Vector3(0.035, 0.20, 0.035), Vector3(cos(a) * 0.13, sin(a) * 0.13, -0.40), _metal, Vector3(0.0, 0.0, rad_to_deg(a)))
-	var orb := SphereMesh.new()
-	orb.radius = 0.085
-	orb.height = 0.17
-	orb.radial_segments = 12
-	orb.rings = 6
-	var ball := MeshInstance3D.new()
-	ball.mesh = orb
-	ball.material_override = _glow_violet
-	ball.position = Vector3(0.0, 0.0, -0.46)
-	ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	model.add_child(ball)
-	_box(model, Vector3(0.08, 0.03, 0.10), Vector3(0.0, 0.11, -0.22), _glow_violet)
+		_torus(model, "Sing_Coil_%d" % (i + 1), 0.10, 0.14, Vector3(0.0, 0.0, -0.24 - 0.06 * float(i)), _accent, Vector3(90.0, 0.0, 0.0))
+	_sphere(model, "Sing_Core", 0.075, Vector3(0.0, 0.0, -0.465), _glow_violet)
+	_cylinder(model, "Sing_Tank", 0.032, 0.13, Vector3(0.0, 0.105, -0.08), _glass, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Sing_TankGlow", 0.018, 0.11, Vector3(0.0, 0.105, -0.08), _glow_violet, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Sing_Grip", Vector3(0.055, 0.145, 0.07), Vector3(0.0, -0.13, 0.07), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_torus(model, "Sing_TriggerGuard", 0.024, 0.037, Vector3(0.0, -0.13, 0.0), _metal, Vector3(0.0, 90.0, 0.0))
+	_box(model, "Sing_Trigger", Vector3(0.015, 0.045, 0.016), Vector3(0.0, -0.105, 0.01), _metal, Vector3(18.0, 0.0, 0.0))
+	_box(model, "Sing_Palm", Vector3(0.075, 0.095, 0.095), Vector3(0.0, -0.195, 0.08), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Sing_Fingers", Vector3(0.085, 0.036, 0.08), Vector3(0.004, -0.16, 0.035), _polymer, Vector3(-12.0, 0.0, 6.0))
+	_capsule(model, "Sing_Thumb", 0.017, 0.07, Vector3(0.04, -0.13, 0.05), _polymer, Vector3(0.0, 0.0, -55.0))
 
 
-## A fat drill tube with a hot band, so it reads as a boring tool.
+## Tunnel torpedo: body, fat tube with hot bands, steel drill cone with a
+## collar, four custom-mesh fins, rear nozzle with exhaust glow, grips and hand.
 func _build_torpedo(model: Node3D) -> void:
-	_box(model, Vector3(0.18, 0.16, 0.42), Vector3(0.0, -0.01, 0.0), _metal)
-	_cylinder(model, 0.095, 0.34, Vector3(0.0, 0.0, -0.32), _dark, Vector3(90.0, 0.0, 0.0))
-	var drill := CylinderMesh.new()
-	drill.top_radius = 0.0
-	drill.bottom_radius = 0.12
-	drill.height = 0.24
-	drill.radial_segments = 10
-	var cone := MeshInstance3D.new()
-	cone.mesh = drill
-	cone.material_override = _metal
-	cone.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-	cone.position = Vector3(0.0, 0.0, -0.56)
-	cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	model.add_child(cone)
-	_cylinder(model, 0.105, 0.05, Vector3(0.0, 0.0, -0.14), _accent, Vector3(90.0, 0.0, 0.0))
-	_cylinder(model, 0.105, 0.05, Vector3(0.0, 0.0, -0.44), _accent, Vector3(90.0, 0.0, 0.0))
-	_box(model, Vector3(0.09, 0.14, 0.12), Vector3(0.0, -0.14, 0.14), _metal, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Torp_Body", Vector3(0.16, 0.14, 0.40), Vector3(0.0, 0.0, 0.0), _metal)
+	_cylinder(model, "Torp_Tube", 0.085, 0.34, Vector3(0.0, 0.0, -0.32), _dark, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Torp_DrillCollar", 0.105, 0.045, Vector3(0.0, 0.0, -0.435), _metal, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Torp_Drill", 0.10, 0.24, Vector3(0.0, 0.0, -0.58), _metal, Vector3(-90.0, 0.0, 0.0), 0.0)
+	_cylinder(model, "Torp_HotBandA", 0.093, 0.04, Vector3(0.0, 0.0, -0.25), _glow_orange, Vector3(90.0, 0.0, 0.0))
+	_cylinder(model, "Torp_HotBandB", 0.093, 0.04, Vector3(0.0, 0.0, -0.37), _glow_orange, Vector3(90.0, 0.0, 0.0))
+	var fin_tris := _fin_tris(0.14, 0.075, 0.012)
+	_tri_mesh(model, "Torp_Fin_1", fin_tris, Vector3(0.0, 0.055, 0.10), _metal)
+	_tri_mesh(model, "Torp_Fin_2", fin_tris, Vector3(0.055, 0.0, 0.10), _metal, Vector3(0.0, 0.0, -90.0))
+	_tri_mesh(model, "Torp_Fin_3", fin_tris, Vector3(0.0, -0.055, 0.10), _metal, Vector3(0.0, 0.0, 180.0))
+	_tri_mesh(model, "Torp_Fin_4", fin_tris, Vector3(-0.055, 0.0, 0.10), _metal, Vector3(0.0, 0.0, 90.0))
+	_cylinder(model, "Torp_Nozzle", 0.07, 0.075, Vector3(0.0, 0.0, 0.235), _dark, Vector3(90.0, 0.0, 0.0), 0.092)
+	_cylinder(model, "Torp_ExhaustGlow", 0.05, 0.02, Vector3(0.0, 0.0, 0.275), _glow_orange, Vector3(90.0, 0.0, 0.0))
+	_box(model, "Torp_Grip", Vector3(0.06, 0.15, 0.07), Vector3(0.0, -0.135, 0.10), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_torus(model, "Torp_TriggerGuard", 0.026, 0.040, Vector3(0.0, -0.14, 0.04), _metal, Vector3(0.0, 90.0, 0.0))
+	_box(model, "Torp_Trigger", Vector3(0.016, 0.048, 0.018), Vector3(0.0, -0.115, 0.05), _metal, Vector3(18.0, 0.0, 0.0))
+	_box(model, "Torp_Foregrip", Vector3(0.05, 0.115, 0.06), Vector3(0.0, -0.12, -0.12), _polymer, Vector3(8.0, 0.0, 0.0))
+	_box(model, "Torp_Palm", Vector3(0.078, 0.095, 0.095), Vector3(0.0, -0.20, 0.11), _polymer, Vector3(-12.0, 0.0, 0.0))
+	_box(model, "Torp_Fingers", Vector3(0.088, 0.036, 0.085), Vector3(0.004, -0.165, 0.065), _polymer, Vector3(-12.0, 0.0, 6.0))
+	_capsule(model, "Torp_Thumb", 0.017, 0.07, Vector3(0.042, -0.13, 0.08), _polymer, Vector3(0.0, 0.0, -55.0))
 
 
-func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:
+func _mesh_instance(parent: Node3D, part_name: String, mesh: Mesh, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:
+	var instance := MeshInstance3D.new()
+	instance.name = part_name
+	instance.mesh = mesh
+	instance.material_override = mat
+	instance.position = pos
+	instance.rotation_degrees = rot_deg
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(instance)
+	return instance
+
+
+func _box(parent: Node3D, part_name: String, size: Vector3, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:
 	var mesh := BoxMesh.new()
 	mesh.size = size
-	var instance := MeshInstance3D.new()
-	instance.mesh = mesh
-	instance.material_override = mat
-	instance.position = pos
-	instance.rotation_degrees = rot_deg
-	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	parent.add_child(instance)
-	return instance
+	return _mesh_instance(parent, part_name, mesh, pos, mat, rot_deg)
 
 
-func _cylinder(parent: Node3D, radius: float, height: float, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:
+func _cylinder(parent: Node3D, part_name: String, radius: float, height: float, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO, top_radius := -1.0) -> MeshInstance3D:
 	var mesh := CylinderMesh.new()
-	mesh.top_radius = radius
+	mesh.top_radius = top_radius if top_radius >= 0.0 else radius
 	mesh.bottom_radius = radius
 	mesh.height = height
-	var instance := MeshInstance3D.new()
-	instance.mesh = mesh
-	instance.material_override = mat
-	instance.position = pos
-	instance.rotation_degrees = rot_deg
-	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	parent.add_child(instance)
+	mesh.radial_segments = 12
+	mesh.rings = 2
+	return _mesh_instance(parent, part_name, mesh, pos, mat, rot_deg)
+
+
+func _sphere(parent: Node3D, part_name: String, radius: float, pos: Vector3, mat: Material, scale := Vector3.ONE, rot_deg := Vector3.ZERO) -> MeshInstance3D:
+	var mesh := SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
+	mesh.radial_segments = 10
+	mesh.rings = 5
+	var instance := _mesh_instance(parent, part_name, mesh, pos, mat, rot_deg)
+	instance.scale = scale
 	return instance
+
+
+func _capsule(parent: Node3D, part_name: String, radius: float, height: float, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:
+	var mesh := CapsuleMesh.new()
+	mesh.radius = radius
+	mesh.height = height
+	mesh.radial_segments = 8
+	mesh.rings = 3
+	return _mesh_instance(parent, part_name, mesh, pos, mat, rot_deg)
+
+
+func _torus(parent: Node3D, part_name: String, inner: float, outer: float, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:
+	var mesh := TorusMesh.new()
+	mesh.inner_radius = inner
+	mesh.outer_radius = outer
+	mesh.rings = 12
+	mesh.ring_segments = 6
+	return _mesh_instance(parent, part_name, mesh, pos, mat, rot_deg)
+
+
+func _prism(parent: Node3D, part_name: String, size: Vector3, pos: Vector3, mat: Material, rot_deg := Vector3.ZERO, left_to_right := 0.5) -> MeshInstance3D:
+	var mesh := PrismMesh.new()
+	mesh.size = size
+	mesh.left_to_right = left_to_right
+	return _mesh_instance(parent, part_name, mesh, pos, mat, rot_deg)
+
+
+## Small custom mesh arrays for the torpedo fins: a thin triangular wedge.
+func _fin_tris(length: float, height: float, thick: float) -> Array[Vector3]:
+	var w := thick * 0.5
+	var z0 := -length * 0.5
+	var z1 := length * 0.5
+	var out: Array[Vector3] = []
+	# Side faces (-X and +X).
+	out.append(Vector3(-w, 0.0, z0))
+	out.append(Vector3(-w, 0.0, z1))
+	out.append(Vector3(-w, height, z1))
+	out.append(Vector3(w, 0.0, z0))
+	out.append(Vector3(w, height, z1))
+	out.append(Vector3(w, 0.0, z1))
+	# Bottom face.
+	out.append(Vector3(-w, 0.0, z0))
+	out.append(Vector3(w, 0.0, z0))
+	out.append(Vector3(w, 0.0, z1))
+	out.append(Vector3(-w, 0.0, z0))
+	out.append(Vector3(w, 0.0, z1))
+	out.append(Vector3(-w, 0.0, z1))
+	# Rear face.
+	out.append(Vector3(-w, 0.0, z1))
+	out.append(Vector3(w, 0.0, z1))
+	out.append(Vector3(w, height, z1))
+	out.append(Vector3(-w, 0.0, z1))
+	out.append(Vector3(w, height, z1))
+	out.append(Vector3(-w, height, z1))
+	# Sloped top face.
+	out.append(Vector3(-w, 0.0, z0))
+	out.append(Vector3(-w, height, z1))
+	out.append(Vector3(w, height, z1))
+	out.append(Vector3(-w, 0.0, z0))
+	out.append(Vector3(w, height, z1))
+	out.append(Vector3(w, 0.0, z0))
+	return out
+
+
+func _tri_mesh(parent: Node3D, part_name: String, tris: Array[Vector3], pos: Vector3, mat: Material, rot_deg := Vector3.ZERO) -> MeshInstance3D:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(0, tris.size(), 3):
+		var a: Vector3 = tris[i]
+		var b: Vector3 = tris[i + 1]
+		var c: Vector3 = tris[i + 2]
+		var normal := (b - a).cross(c - a).normalized()
+		st.set_normal(normal)
+		st.add_vertex(a)
+		st.set_normal(normal)
+		st.add_vertex(b)
+		st.set_normal(normal)
+		st.add_vertex(c)
+	var mesh := st.commit()
+	return _mesh_instance(parent, part_name, mesh, pos, mat, rot_deg)

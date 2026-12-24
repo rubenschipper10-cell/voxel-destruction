@@ -1,6 +1,6 @@
 # How to play Voxel Destruction
 
-Version 0.16.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
+Version 0.17.0. You need Windows 10 or 11, 64-bit. The game is one file, about 105 MB.
 
 The city is four blocks on 128 m by 128 m. The old block is in the north-west;
 the new blocks are east and south.
@@ -51,9 +51,10 @@ to any folder you like.
 | G | detonate all C4 charges |
 | F | reload the rocket launcher |
 | R | reset the map |
+| Q | hold for slow motion; let go for normal speed |
 | Esc | pause and free the mouse |
 | Esc, then RESET MAP | put the whole map back |
-| Esc, then GRAPHICS | preset, window mode and resolution |
+| Esc, then GRAPHICS | preset, window mode, resolution, shake and slow motion |
 | Esc, then UPDATES | check for updates |
 | Click | play again |
 | Alt+F4 | quit |
@@ -61,7 +62,7 @@ to any folder you like.
 ### Reset the map
 
 Press **R**, or press Esc and click **RESET MAP**. Every cell comes back, all
-debris and fire go, every prop stands where it started, the goal goes to 0 and
+debris, fire and char go, every prop stands where it started, the goal goes to 0 and
 you go back to the start point. It takes under a second and the screen does not
 reload.
 
@@ -70,6 +71,67 @@ reload.
 The corner shows how much of the city you have destroyed and how many fuel
 tanks are left. Blow up every fuel tank, or take the whole city apart. The
 percent counts only the parts that can come down, so 100% is possible.
+
+### Map and buildings
+
+The city layout, your start point and the nine weapons are the same as before.
+The south-west frontage now has two new detailed buildings: a three-storey
+brick house block with framed windows, a front door, balconies with metal
+rails, two staircases, interior walls, wood furniture and a pitched concrete
+roof with a chimney; and a two-storey concrete office / shop block with a
+wide framed glass front, an open front door, framed windows, a staircase,
+interior walls, wood counters and shelves, roof plant and a flat roof with a
+parapet. Both are made of real cells, so glass shatters, walls break, wood
+burns and floors fall when their supports go.
+
+The streets have more real detail that can be destroyed too: road centre
+dashes and zebra crossings, wall pipelines, utility poles with an overhead
+cable, three bus stops with metal frames and glass panels, concrete road
+barriers, roof air-conditioning and vent boxes, wooden benches, bins, street
+signs, pallets, planters, bollards, railings, grass patches and air-conditioning
+units. More props (benches, bins, signs, pallets, planters, bollards, railings,
+AC units, crates) appear on MEDIUM, HIGH and ULTRA; LOW has the base set.
+The prop count per preset is 82 (LOW), 92 (MEDIUM), 102 (HIGH) and 112
+(ULTRA), with the same 14 fuel tanks on every preset and the same cell count.
+
+### Weapon models (Next update Piece 5: weapon models)
+
+The nine first-person weapons are no longer placeholder shapes. Each one is a
+real model built in Godot from simple parts, with no external art:
+
+- **Hammer:** wood handle with tape wraps, steel head with a face and claw, and
+  a gloved hand on the grip.
+- **Rocket launcher:** tube with steel rings, receiver, grip, trigger guard,
+  sight with glass, a rocket tip in the muzzle and a magazine that drops out
+  on reload.
+- **C4:** three olive bricks with tape, a timer with a glass screen and red
+  LED, wires, and a detonator with a press button in the other hand.
+- **Nuke launcher:** fat tube with three braces, a warhead nose with a hazard
+  band and red fuse, sight, two red lights, grips and hand.
+- **Sonic gun:** body, rail, barrel and four stacked emitter rings that step
+  outward, with a blue glowing mouth and cell.
+- **Cluster launcher:** body, collar and a pod of eight tubes that drops and
+  rolls on reload.
+- **Grenade:** round green body with a metal band, cap, lever, pin and pin
+  ring in a gloved hand.
+- **Singularity:** barrel with three copper coils, a glowing violet core in
+  the mouth, a glass tank with a violet glow inside, grip and hand.
+- **Tunnel torpedo:** tube with two glowing orange bands, a steel drill cone
+  and collar, four steel fins, a rear nozzle with exhaust glow, grips and
+  hand.
+
+The view models sway a little at idle, bob slightly when you walk, kick on
+fire and settle back. The rocket launcher and cluster launcher play a short
+reload with the magazine or pod leaving and returning. C4 plays a place and
+press motion, and the grenade plays a short throw. Animations run on the game
+clock, so slow motion slows them too. Reset, pause and a weapon switch clear
+the animation and leave no stuck state. The weapon timing, ammo, recoil,
+screen shake, sounds, hits and controls are exactly the same as before.
+
+A headless test (`tools/weapon_model_test.gd`, gate `weapon_models`) checks
+the models, named parts, materials, caps and animations. Nobody has seen the
+new models on a screen here and no GPU test ran, so check the look and scale
+in first person on your machine.
 
 ### Flying
 
@@ -81,9 +143,9 @@ shows the fly controls.
 ### Graphics
 
 Press Esc to pause. The GRAPHICS panel lets you pick a preset (LOW, MEDIUM,
-HIGH, ULTRA), the window mode, the resolution and the SHAKE strength. The
-choice is saved and comes back the next time you start the game. MEDIUM is
-the default.
+HIGH, ULTRA), the window mode, the resolution, the SHAKE strength and the
+slow motion speed. The choice is saved and comes back the next time you start
+the game. MEDIUM is the default.
 
 ULTRA and HIGH turn on bounce light and screen reflections. If the game is
 slow, pick MEDIUM or LOW.
@@ -150,6 +212,64 @@ and fires can set each other off in a short chain.
 The bottom right of the screen shows every weapon with its key and ammo. The
 active weapon, its name, its state (ready, reloading, charges, depth on the
 hammer) and its cooldown bar sit above that list.
+
+### Fire (Next update Piece 3: spreading fire)
+
+Fire starts from the weapons you already have: a rocket, C4, grenade, cluster
+bomb, nuke fire ring or a burning fuel barrel lights wood where it lands. No
+new key is needed. Aim at a wooden wall, fence, crate, table, chair, car or
+fuel barrel to start one.
+
+A fire climbs up walls and beams, runs sideways through wood and light props,
+and jumps a one-cell air gap to a close wall or prop. Wind pushes every new
+spread toward the east-north-east, so a fire leans and grows faster downwind.
+Wood, fabric-covered light structures and fuel burn; asphalt can catch with a
+low flame; concrete, metal and glass do not burn and stop a cell-to-cell
+spread. A fire that reaches fuel barrels, cars, the tanker or a gas line sets
+them off fast and loud and throws the fire further.
+
+Cells that burn long enough char, weaken and break off on their own, so a
+burning house can drop its wall and roof without any weapon. Wood first turns
+brown, then black, so you can see where the fire has been. Burning spots have
+a bright yellow-white core inside an orange flame, a thin smoke column above
+that bends with the wind, a few rising embers and a warm glow on nearby
+surfaces and walls. Ash and ruins stay after the fire. Char stays until you
+reset the map.
+
+If the fire gets big (20 or more burning cells), a line at the top of the
+screen reads FIRE SPREADING and shows the number of burning cells. It hides
+when the fire is out or the map is reset.
+
+Fire is capped per graphics preset so it cannot tank the frame rate: at most
+56 (LOW), 96 (MEDIUM), 128 (HIGH) or 160 (ULTRA) burning or waiting cells at
+once, and 6, 10, 14 or 18 burning props. One fire can burn up to 4 x the cap
+before it runs out of fuel, so a wooden house can burn down in one fire. Extra
+cells wait in a short queue and light only when a slot frees up. When the fuel
+is gone the glow fades down over about 1.6 s. Changing the preset puts every
+live fire out and clears its flames, smoke and embers, and keeps the char;
+RESET MAP puts out every fire and clears all char, smoke and embers.
+
+Fire is checked by `tools/fire_test.gd` and `tools/spreading_fire_test.gd`
+(gate `spreading_fire`), which cover spread up a wall, across a gap, through a
+fuel barrel, char and self-collapse, the cap, reset, preset change, wind,
+slow motion, bigger burns on the old wooden house, the brick house block and
+the glass shop, a full fence line burn, the fire look state and clean
+reset/preset clears. The 5-run blast and collapse frame budget with a big fire
+burning is in README.md under "Next update Piece 7: fire polish". All of these
+run headless: the look has not been judged on a screen and no GPU test ran
+here, so check the fire look on your machine.
+
+### Slow motion
+
+Hold **Q** to slow the whole world down and let go to go back to normal
+speed. The Esc panel has a **Slow motion** slider from 0.9x down to 0.1x; the
+default is 0.25x (a quarter speed). A line at the top of the screen shows
+SLOW MOTION and the set speed while it is on, and a sound made while slowed
+plays deeper. Everything slows together: physics, falling walls, debris,
+fire, smoke, particles, shockwaves and weapon timers. The speed eases in and
+out over a fraction of a second, not a hard snap. Pause, Esc, losing window
+focus, RESET MAP and stopping the game all return the world to normal speed
+at once.
 
 ### Screen shake
 

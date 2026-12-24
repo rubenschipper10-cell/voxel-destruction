@@ -87,6 +87,7 @@ static func warm_up(tree: SceneTree, count := BURST_PREWARM) -> void:
 	# Build the burst materials and soft dot texture now, so the first blast's
 	# spark/ember/grit layer does not pay for them in its late-layer frame.
 	_soft_dot()
+	_impact_ring_texture()
 	_spark_material_or_create()
 	_ember_material_or_create()
 	_grit_material_or_create()
@@ -95,6 +96,17 @@ static func warm_up(tree: SceneTree, count := BURST_PREWARM) -> void:
 		var node := _new_burst()
 		holder.add_child(node)
 		_burst_free.append(node)
+
+
+## Materials for the load-time warm draw in ShaderWarmup.
+static func warm_materials() -> Array[Material]:
+	var out: Array[Material] = []
+	_soft_dot()
+	out.append(_spark_material_or_create())
+	out.append(_ember_material_or_create())
+	out.append(_grit_material_or_create())
+	out.append(_dust_material_or_create())
+	return out
 
 
 static func _reset_burst_process(process: ParticleProcessMaterial) -> void:
@@ -288,7 +300,7 @@ static func sparks(parent: Node, pos: Vector3, dir: Vector3, amount: int, tint :
 	# vertical bar when its velocity is parallel to the view direction. Round
 	# additive glints keep the spark spray readable at every camera angle.
 	var quad := burst.draw_pass_1 as QuadMesh
-	quad.size = Vector2(0.075, 0.075) * _q_size()
+	quad.size = Vector2(0.105, 0.105) * _q_size()
 	quad.material = _ember_material_or_create()
 
 	var life := 0.62 * _q_life()
@@ -347,7 +359,7 @@ static func bounce_sparks(parent: Node, pos: Vector3, normal: Vector3, amount: i
 	process.color_ramp = ramp_texture
 
 	var quad := burst.draw_pass_1 as QuadMesh
-	quad.size = Vector2(0.065, 0.065) * _q_size()
+	quad.size = Vector2(0.092, 0.092) * _q_size()
 	quad.material = _ember_material_or_create()
 
 	var life := 0.46 * _q_life()
@@ -409,7 +421,7 @@ static func embers(parent: Node, pos: Vector3, dir: Vector3, amount: int, tint :
 	process.color_ramp = ramp_texture
 
 	var quad := burst.draw_pass_1 as QuadMesh
-	quad.size = Vector2(0.062, 0.062) * _q_size()
+	quad.size = Vector2(0.088, 0.088) * _q_size()
 	quad.material = _ember_material_or_create()
 
 	var life := minf(4.0 * _q_life(), 4.8)
@@ -502,14 +514,14 @@ static func trail(body: Node3D, tint: Color) -> void:
 	process.scale_min = 0.5
 	process.scale_max = 1.3
 	var ramp := Gradient.new()
-	ramp.set_color(0, Color(tint.r * 1.2, tint.g * 1.1, tint.b, 0.55))
+	ramp.set_color(0, Color(tint.r * 1.25, tint.g * 1.15, tint.b, 0.74))
 	ramp.set_color(1, Color(tint.r, tint.g, tint.b, 0.0))
 	var ramp_texture := GradientTexture1D.new()
 	ramp_texture.gradient = ramp
 	process.color_ramp = ramp_texture
 
 	var quad := trail.draw_pass_1 as QuadMesh
-	quad.size = Vector2(0.58, 0.58) * _q_size()
+	quad.size = Vector2(0.84, 0.84) * _q_size()
 	quad.material = _dust_material_or_create()
 
 	var life := 0.72 * _q_life()
@@ -605,7 +617,7 @@ static func splinters(parent: Node, pos: Vector3, dir: Vector3, amount := 8, tin
 	# Piece 13: billboard slivers instead of velocity-aligned quads, for the same
 	# reason as the sparks: no view-parallel blow-up into a screen-high bar.
 	var quad := burst.draw_pass_1 as QuadMesh
-	quad.size = Vector2(0.055, 0.11) * _q_size()
+	quad.size = Vector2(0.078, 0.155) * _q_size()
 	quad.material = _dust_material_or_create()
 
 	var life := 0.72 * _q_life()
@@ -663,7 +675,7 @@ static func glitter(parent: Node, pos: Vector3, dir: Vector3, amount := 10, tint
 	process.color_ramp = ramp_texture
 
 	var quad := burst.draw_pass_1 as QuadMesh
-	quad.size = Vector2(0.045, 0.045) * _q_size()
+	quad.size = Vector2(0.070, 0.070) * _q_size()
 	quad.material = _ember_material_or_create()
 
 	var life := 0.82 * _q_life()
@@ -856,7 +868,7 @@ static func impact(parent: Node, pos: Vector3, normal: Vector3, forward: Vector3
 	parent.add_child(root)
 	root.global_position = pos + n * 0.05
 	var hit_pos := root.global_position
-	_add_impact_ring(root, n, (0.44 + 0.24 * s) * _q_size(), 0.24 * _q_life(), tint, mat)
+	_add_impact_ring(root, n, (0.58 + 0.30 * s) * _q_size(), 0.28 * _q_life(), tint, mat)
 	# Camera-side chip direction: away from the surface and partly back along
 	# the hit direction, where the player can see it.
 	var chip_dir := n * 0.55 - fwd * 0.85
@@ -1164,9 +1176,9 @@ static func break_burst(parent: Node, pos: Vector3, dir: Vector3, mat: int, amou
 
 static func _prop_material(kind: String) -> int:
 	match kind:
-		"barrel", "tanker", "car", "lamp":
+		"barrel", "tanker", "car", "lamp", "bin", "sign", "barrier", "bollard", "railing", "ac":
 			return VoxelMaterials.METAL
-		"fence", "crate", "table", "chair":
+		"fence", "crate", "table", "chair", "bench", "pallet", "planter":
 			return VoxelMaterials.WOOD
 	return VoxelMaterials.WOOD
 
@@ -1204,7 +1216,7 @@ static func prop_react(parent: Node, pos: Vector3, kind: String, strength := 1.0
 			_small_dust(root, pos, d, chip_dir, VoxelMaterials.ASPHALT, 0.42 + (0.25 if event == "break" else 0.0), s, "PropDust")
 			if event == "break":
 				_add_impact_ring(root, d, (0.85 + 0.30 * s) * _q_size(), 0.22 * _q_life(), tint, mat)
-		"fence", "crate", "table", "chair":
+		"fence", "crate", "table", "chair", "bench", "pallet", "planter":
 			splinters(root, pos, chip_dir, int(5.0 + 5.0 * s), tint)
 			_small_dust(root, pos, d, chip_dir, mat, 0.42 + (0.28 if event == "break" else 0.0), s, "PropDust")
 			if event == "break":

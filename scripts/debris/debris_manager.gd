@@ -1,5 +1,7 @@
 extends Node3D
 
+const ReactionRulesScript := preload("res://scripts/world/reaction_rules.gd")
+
 ## Real rubble. Every piece is one rigid body with a convex collider built from
 ## its own cells, a mass from its material, its own friction and bounce, and a
 ## break pattern from its weak points. Heavy pieces knock cells loose where they
@@ -11,7 +13,7 @@ const CELL := 0.5
 const RUBBLE_SHADER := preload("res://shaders/rubble.gdshader")
 const GLASS_SHADER := preload("res://shaders/rubble_glass.gdshader")
 const MAX_BODIES := 260
-const PREWARM := 96
+const PREWARM := 168
 const MAX_CELLS := ChunkGrouping.MAX_CELLS
 ## The fast nuke path packs more cells into one convex body, so the same
 ## rubble needs fewer Jolt bodies. MAX_PIECES is raised so every cell still
@@ -50,6 +52,16 @@ const MERGE_PER_FRAME := 8
 const LONE_CELL_HOLD_MSEC := 420
 const SPAWN_BUDGET_USEC := 1200
 const FRAME_BUDGET_USEC := 700
+## Piece 12: while a collapse is spawning, resting bodies also merge on spawn
+## frames once this many bodies are live, so the live count falls and Jolt has
+## fewer moving bodies each step. Keep the work tiny: two merges and 0.5 ms.
+const DEBURDEN_LIVE := 96
+const DEBURDEN_MERGES := 2
+const DEBURDEN_BUDGET_USEC := 500
+## A tiny resting piece far from the view is retired when the heap is full and
+## the field is crowded; its cells do not stay on screen when they cannot merge.
+const RETIRE_DISTANCE := 14.0
+const RETIRE_MAX_CELLS := 2
 ## Large rubble lists (a heavy blast, a tanker) are grouped in slices spread
 ## over frames, so the hit frame does not pay for a whole flood fill.
 const DEFER_GROUP_CELLS := 96
@@ -96,6 +108,8 @@ const FALL_CLEANUP_Y := -40.0
 ## No piece needs to move faster than this. Collapse slabs used to reach
 ## 130 m/s in the void, which made every check and contact worse.
 const MAX_FALL_SPEED := 42.0
+## Runaway spin cap: a light chip cannot spin faster than this after a blast.
+const MAX_SPIN := 18.0
 ## A piece that comes to rest below the street surface is inside a blast hole
 ## under the road. Recycle it instead of leaving a stray body under the map.
 const LOST_BELOW_Y := 0.7
@@ -235,10 +249,20 @@ var _live := 0
 var _barrel_explosions := 0
 var _dent_total := 0
 var _tear_total := 0
+## Piece 13: rubble-from-rubble generation counters.
+var _rebreak_total := 0
+var _split_max_depth := 0
+var _rubble_children_total := 0
 var _sag_held := 0
 var _sag_dropped := 0
 var _sag_last_delay_ms := 0.0
 var _sag_max_tilt := 0.0
+## Piece 12: structural response counters for the physics gate.
+var _crush_hits := 0
+var _secondary_crush := 0
+var _retired_total := 0
+var _deburden_merges := 0
+var _lean_progress_rad := 0.0
 var _prop_hits := 0
 var _heavy_impacts := 0
 var _heavy_impact_pos := Vector3.ZERO
@@ -271,6 +295,7 @@ var _worst_impact_usec := 0
 var _worst_split_usec := 0
 var _slow_prints := 0
 var _merge_queue: Array[RigidBody3D] = []
+var _view_origin := Vector3.ZERO
 var _group_jobs: Array[Dictionary] = []
 
 
@@ -426,22 +451,66 @@ func _process(delta: float) -> void:
 	if made == 0:
 		var merged := 0
 		_op = "merge"
+		_view_origin = _view_pos()
 		while not _merge_queue.is_empty() and merged < MERGE_PER_FRAME:
 			if Time.get_ticks_usec() - started > SPAWN_BUDGET_USEC:
 				break
 			var resting: RigidBody3D = _merge_queue.pop_front()
 			if is_instance_valid(resting) and bool(resting.get_meta("settled", false)):
 				if _live <= 1 and (resting.get_meta("cells", []) as Array).size() <= 1 \
-						and Time.get_ticks_msec() - int(resting.get_meta("settled_at", 0)) < LONE_CELL_HOLD_MSEC:
+						and int(_sim_ms) - int(resting.get_meta("settled_at", 0)) < LONE_CELL_HOLD_MSEC:
 					_merge_queue.append(resting)
 					break
-				_merge_to_heap(resting)
-			merged += 1
+				if _merge_or_retire(resting):
+					merged += 1
+	elif _live >= DEBURDEN_LIVE and not _merge_queue.is_empty():
+		# Piece 12: mid-spawn deburden. Do not wait for a frame with no spawn;
+		# while bodies are piling up, merge a couple of resting pieces.
+		var shed := 0
+		_op = "deburden"
+		_view_origin = _view_pos()
+		var db_start := Time.get_ticks_usec()
+		while not _merge_queue.is_empty() and shed < DEBURDEN_MERGES:
+			if Time.get_ticks_usec() - started > DEBURDEN_BUDGET_USEC or Time.get_ticks_usec() - db_start > DEBURDEN_BUDGET_USEC:
+				break
+			var resting_d: RigidBody3D = _merge_queue.pop_front()
+			if is_instance_valid(resting_d) and bool(resting_d.get_meta("settled", false)):
+				if _merge_or_retire(resting_d):
+					shed += 1
+					_deburden_merges += 1
 	var used := Time.get_ticks_usec() - started
 	if used > _worst_usec:
 		_worst_usec = used
 		_worst_op = _op
 	FrameProfiler.leave()
+
+
+## Merge one resting body into the static heap, or retire it when it is a tiny
+## distant piece and the heap cannot take it while the field is crowded.
+func _merge_or_retire(resting: RigidBody3D) -> bool:
+	var cells: Array = resting.get_meta("cells", [])
+	if cells.is_empty():
+		_release(resting)
+		_active.erase(resting)
+		_cursor = mini(_cursor, maxi(0, _active.size() - 1))
+		return true
+	if _merge_to_heap(resting):
+		return true
+	if cells.size() <= RETIRE_MAX_CELLS and _live > DEBURDEN_LIVE \
+			and resting.global_position.distance_to(_view_origin) > RETIRE_DISTANCE:
+		_retired_total += 1
+		_release(resting)
+		_active.erase(resting)
+		_cursor = mini(_cursor, maxi(0, _active.size() - 1))
+		return true
+	return false
+
+
+func _view_pos() -> Vector3:
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if cam != null:
+		return cam.global_position
+	return Vector3.ZERO
 
 
 ## Budgeted per-frame look work: advance fire char on loose pieces and write
@@ -720,6 +789,12 @@ func fire_area(center: Vector3, radius: float, strength := 0.85) -> int:
 			hit += 1
 	hit += _heap_area_look(center, radius, strength, true)
 	return hit
+
+
+## Preset change: stop any ongoing char burn on loose rubble and the heap.
+func extinguish_all() -> void:
+	_burning_bodies.clear()
+	_heap_burning.clear()
 
 
 ## Piece 21: hard floor at the bottom of the voxel grid. A nuke crater can
@@ -1142,13 +1217,14 @@ func _spawn_group(group: Dictionary, basis: Basis, pos: Vector3, push: float, or
 	body.set_meta("cells", cells)
 	body.set_meta("size", size)
 	body.set_meta("material", mat)
+	body.set_meta("split_depth", int(group.get("split_depth", 0)))
 	body.set_meta("group_center", geom_center)
 	body.set_meta("still", 0.0)
 	body.set_meta("support_misses", 0)
 	body.set_meta("settled", false)
 	body.set_meta("dents", 0)
 	body.set_meta("last_speed", body.linear_velocity.length())
-	body.set_meta("tick", Time.get_ticks_msec())
+	body.set_meta("tick", int(_sim_ms))
 	body.set_meta("born_ms", int(_sim_ms))
 	body.set_meta("hinge", mat == VoxelMaterials.METAL and hold > 0.0)
 	var strip_spread := 0.0
@@ -1161,6 +1237,17 @@ func _spawn_group(group: Dictionary, basis: Basis, pos: Vector3, push: float, or
 	if hold > 0.0:
 		body.freeze = true
 		body.sleeping = true
+		# Piece 12: a held wall piece keeps tilting while it waits, so it
+		# reads as leaning before it drops instead of snapping over at once.
+		if lean > 0.0 and lean_dir.length_squared() > 0.0001 and lean_dir.is_finite():
+			var axis0 := Vector3.UP.cross(lean_dir.normalized())
+			if axis0.length_squared() >= 0.001:
+				var pivot0 := spawn_pos - Vector3(0.0, size.y * 0.5, 0.0)
+				body.set_meta("hold_axis", axis0.normalized())
+				body.set_meta("hold_pivot", pivot0)
+				body.set_meta("hold_pos0", body.global_position)
+				body.set_meta("hold_basis0", body.global_basis)
+				body.set_meta("hold_lean_extra", minf(lean * 0.55, 0.10))
 		var now_ms := int(_sim_ms)
 		# Piece 23: the two outer strips let go 90 ms after the centre strip,
 		# so they cannot leave the wall on the same frame and sight line.
@@ -1220,6 +1307,12 @@ func _activate(body: RigidBody3D) -> void:
 	body.remove_meta("sag_start_ms")
 	body.remove_meta("lean_dir")
 	body.remove_meta("drop_push")
+	body.remove_meta("hold_axis")
+	body.remove_meta("hold_pivot")
+	body.remove_meta("hold_pos0")
+	body.remove_meta("hold_basis0")
+	body.remove_meta("hold_lean_extra")
+	body.remove_meta("vel_h")
 	var mesh_node := body.get_node_or_null("Mesh") as MultiMeshInstance3D
 	if mesh_node != null:
 		mesh_node.scale = Vector3.ONE
@@ -1231,6 +1324,10 @@ func _activate(body: RigidBody3D) -> void:
 
 func _release(body: RigidBody3D) -> void:
 	var was_active := bool(body.get_meta("active", false))
+	# Piece 11: a body that is already parked in the free pool needs no
+	# second cleanup (reset_all used to walk the whole pool twice).
+	if not was_active and _free.has(body):
+		return
 	_drop_extras(body)
 	body.set_meta("active", false)
 	body.set_meta("settled", false)
@@ -1246,6 +1343,12 @@ func _release(body: RigidBody3D) -> void:
 	body.remove_meta("sag_start_ms")
 	body.remove_meta("lean_dir")
 	body.remove_meta("drop_push")
+	body.remove_meta("hold_axis")
+	body.remove_meta("hold_pivot")
+	body.remove_meta("hold_pos0")
+	body.remove_meta("hold_basis0")
+	body.remove_meta("hold_lean_extra")
+	body.remove_meta("vel_h")
 	_burning_bodies.erase(body)
 	body.set_meta("cells", [])
 	if not _free.has(body):
@@ -1552,7 +1655,21 @@ func _check_body(body: RigidBody3D, now: int) -> bool:
 		return true
 
 	if body.freeze:
-		if now >= int(body.get_meta("hold_until", 0)):
+		var hold_until := int(body.get_meta("hold_until", 0))
+		if now < hold_until and body.has_meta("hold_axis") and float(body.get_meta("hold_lean_extra", 0.0)) > 0.0:
+			var hold_start := int(body.get_meta("sag_start_ms", now))
+			var span := maxf(1.0, float(hold_until - hold_start))
+			var tt := clampf(float(now - hold_start) / span, 0.0, 1.0)
+			var extra := float(body.get_meta("hold_lean_extra", 0.0)) * tt * tt
+			var axis_l: Vector3 = body.get_meta("hold_axis")
+			var pivot_l: Vector3 = body.get_meta("hold_pivot")
+			var pos0: Vector3 = body.get_meta("hold_pos0")
+			var basis0: Basis = body.get_meta("hold_basis0")
+			body.global_position = pivot_l + (pos0 - pivot_l).rotated(axis_l, extra)
+			body.basis = Basis(axis_l, extra) * basis0
+			if extra > _lean_progress_rad:
+				_lean_progress_rad = extra
+		if now >= hold_until:
 			if bool(body.get_meta("sag", false)):
 				_sag_dropped += 1
 				_sag_last_delay_ms = float(now - int(body.get_meta("sag_start_ms", now)))
@@ -1593,6 +1710,9 @@ func _check_body(body: RigidBody3D, now: int) -> bool:
 	if speed > MAX_FALL_SPEED:
 		body.linear_velocity = body.linear_velocity * (MAX_FALL_SPEED / speed)
 		speed = MAX_FALL_SPEED
+	if spin > MAX_SPIN:
+		body.angular_velocity = body.angular_velocity * (MAX_SPIN / spin)
+		spin = MAX_SPIN
 	if speed >= 6.0:
 		_maybe_start_trail(body, speed)
 
@@ -1637,6 +1757,10 @@ func _check_body(body: RigidBody3D, now: int) -> bool:
 	else:
 		body.set_meta("still", 0.0)
 		body.set_meta("support_misses", 0)
+	# Store the horizontal velocity for the next check, so an impact test can
+	# tell that the piece was moving into the wall before the contact.
+	var hv_now := body.linear_velocity
+	body.set_meta("vel_h", Vector3(hv_now.x, 0.0, hv_now.z))
 	return false
 
 
@@ -1659,8 +1783,21 @@ func _maybe_start_trail(body: RigidBody3D, speed: float) -> void:
 func _can_split(body: RigidBody3D, speed: float) -> bool:
 	var cells: Array = body.get_meta("cells", [])
 	var mat := int(body.get_meta("material", VoxelMaterials.CONCRETE))
+	var depth := int(body.get_meta("split_depth", 0))
+	# Piece 13: rubble can break again into smaller rubble, down to the limit
+	# in the material rule row. Strong kinds (concrete, framed, brick, wood,
+	# asphalt) stop at two splits; glass and metal stop at one. This is a flat
+	# lookup on purpose: _can_split runs for every body every frame, so it must
+	# not allocate a rule dictionary here.
+	var depth_limit := 2
+	if mat == VoxelMaterials.GLASS or mat == VoxelMaterials.METAL:
+		depth_limit = 1
+	if depth >= depth_limit:
+		return false
 	var min_cells := SPLIT_MIN_CELLS
 	if mat == VoxelMaterials.BRICK or mat == VoxelMaterials.CONCRETE:
+		min_cells = BRICK_CONCRETE_MIN_SPLIT
+	if depth > 0:
 		min_cells = BRICK_CONCRETE_MIN_SPLIT
 	if cells.size() < min_cells or cells.size() > SPLIT_MAX_CELLS:
 		return false
@@ -1721,7 +1858,14 @@ func _split_body(body: RigidBody3D, speed: float) -> void:
 	var parent_pos := body.global_position
 	var velocity := body.linear_velocity * 0.8
 	var spin := body.angular_velocity * 0.7
+	var parent_depth := int(body.get_meta("split_depth", 0))
 	var scatter := 2.2 if mat == VoxelMaterials.GLASS else 1.0
+	# Material rule: what a kind throws when it breaks again. Brick and glass
+	# fling their pieces further; metal strips damp out. Only re-broken rubble
+	# (depth > 0) uses the multiplier, so a first landing keeps the Piece 12
+	# settle timing. Flat lookup, no dictionary allocation in this hot path.
+	if parent_depth > 0:
+		scatter *= ReactionRulesScript.throw_for_mat(mat)
 	_split_total += pieces.size() - 1
 	# Quick break flash and material shard burst at the seam where the two
 	# closest new pieces part, rate limited to two events a physics frame.
@@ -1744,6 +1888,10 @@ func _split_body(body: RigidBody3D, speed: float) -> void:
 	var parent_scorch := float(body.get_meta("scorch", 0.0))
 	var parent_char := float(body.get_meta("char", 0.0))
 	var parent_burn_left := float(body.get_meta("char_left", -1.0)) if _burning_bodies.has(body) else -1.0
+	var child_depth := parent_depth + 1
+	if parent_depth > 0:
+		_rebreak_total += 1
+	_split_max_depth = maxi(_split_max_depth, child_depth)
 	_release(body)
 	# Children go through the same budgeted spawn queue as everything else, so
 	# a shatter cannot spend the whole frame building convex bodies.
@@ -1753,6 +1901,8 @@ func _split_body(body: RigidBody3D, speed: float) -> void:
 		var kick := Vector3.ZERO
 		if away.length_squared() > 0.0001:
 			kick = away.normalized() * clampf(speed * 0.10, 0.4, 2.4)
+		piece["split_depth"] = child_depth
+		_rubble_children_total += 1
 		_pending.append({
 			"group": piece,
 			"origin": Vector3.ZERO,
@@ -1807,7 +1957,7 @@ func _impact(body: RigidBody3D, speed: float) -> void:
 	var pos := body.global_position
 	var mat := int(body.get_meta("material", VoxelMaterials.CONCRETE))
 	Sfx.impact(pos, speed, mat)
-	_last_impact_msec = Time.get_ticks_msec()
+	_last_impact_msec = int(_sim_ms)
 	_silence_msec = 0
 	_hushed = false
 	_idle_since = 0
@@ -1892,33 +2042,55 @@ func _knock_cells(body: RigidBody3D, speed: float) -> void:
 	var momentum := float(body.mass) * speed * speed
 	if momentum < WORLD_HIT_MOMENTUM:
 		return
-	var now := Time.get_ticks_msec()
+	var now := int(_sim_ms)
 	if now - _last_world_hit < WORLD_HIT_GAP_MS:
 		return
 	var mat := int(body.get_meta("material", VoxelMaterials.CONCRETE))
 	var size: Vector3 = body.get_meta("size", Vector3.ONE * CELL)
 	var from := body.global_position
-	var to := from - Vector3.UP * (size.y * 0.5 + 0.75)
-	var query := PhysicsRayQueryParameters3D.create(from, to, 1, [body.get_rid()])
-	var hit := get_world_3d().direct_space_state.intersect_ray(query)
-	if hit.is_empty():
-		return
-	var collider = hit.get("collider")
-	if collider is Node and (collider as Node).is_in_group("prop"):
-		return
+	var radius := clampf(0.16 + pow(momentum, 0.34) * 0.012, 0.16, 0.90)
+	# Piece 12: a heavy piece that slams sideways into a standing wall breaks
+	# that wall too (secondary break). Only a piece whose last check moved
+	# into the wall counts, so a slab sliding down beside a wall does not
+	# scratch it. Side hits take the world-hit slot for this frame.
+	var point := Vector3.ZERO
+	var is_side := false
+	var side := _side_contact(body, from, size)
+	if not side.is_empty():
+		var sn: Vector3 = side["normal"]
+		var sp: Vector3 = side["pos"]
+		var inside := sp - sn * 0.18
+		var prev_h: Vector3 = body.get_meta("vel_h", Vector3.ZERO)
+		if prev_h.length() >= 1.2 and prev_h.dot(-sn) > 0.6 and _world.cell_material_at(inside) != 0:
+			point = inside
+			is_side = true
+	if not is_side:
+		var to := from - Vector3.UP * (size.y * 0.5 + 0.75)
+		var query := PhysicsRayQueryParameters3D.create(from, to, 1, [body.get_rid()])
+		var hit := get_world_3d().direct_space_state.intersect_ray(query)
+		if hit.is_empty():
+			return
+		var collider = hit.get("collider")
+		if collider is Node and (collider as Node).is_in_group("prop"):
+			return
+		point = hit["position"]
 	_world_hits += 1
 	_last_world_hit = now
-	var point: Vector3 = hit["position"]
 	# A heavy piece bites a wider hole. A 900 kg slab at 15 m/s takes out about
 	# a metre of floor; a small brick only chips it. The new hole feeds the
 	# support map at once, so the crush can become another collapse.
-	var radius := clampf(0.16 + pow(momentum, 0.34) * 0.012, 0.16, 0.90)
 	_op = "world_hit"
 	if _collapse != null:
 		_collapse.call("defer_once")
-	var result := _world.destroy_sphere(point - Vector3.UP * 0.06, radius)
+	var result: Dictionary
+	if is_side:
+		_secondary_crush += 1
+		result = _world.destroy_sphere(point, radius)
+	else:
+		result = _world.destroy_sphere(point - Vector3.UP * 0.06, radius)
 	if int(result["count"]) <= 0:
 		return
+	_crush_hits += 1
 	shockwave(point, radius * 3.0, 2.0 + radius)
 	var hit_mat := _world.cell_material_at(point - Vector3.UP * 0.06)
 	if (mat == VoxelMaterials.METAL or hit_mat == VoxelMaterials.METAL) and _world_hits <= 1:
@@ -2011,7 +2183,7 @@ func _settle(body: RigidBody3D) -> bool:
 	# Stamp the rest time now; the shader darkens the piece as the rubble
 	# clock moves past it, and the heap copy carries the same stamp.
 	body.set_meta("still_since", _look_time)
-	body.set_meta("settled_at", Time.get_ticks_msec())
+	body.set_meta("settled_at", int(_sim_ms))
 	_queue_look(body)
 	_settled_total += 1
 	var cells: Array = body.get_meta("cells", [])
@@ -2197,8 +2369,10 @@ func _build_heap() -> void:
 	var rough: Material = _rubble_material
 	var smooth: Material = _rubble_material
 
-	_rough_mm = _heap_multimesh()
-	_smooth_mm = _heap_multimesh()
+	# Piece 12: size both heap buckets for the full heap up front. Growing a
+	# 20k-slot MultiMesh mid-collapse was a body_merge hitch (46 ms on preset 2).
+	_rough_mm = _heap_multimesh(HEAP_CELL_CAP * HEAP_PER_CELL)
+	_smooth_mm = _heap_multimesh(HEAP_CELL_CAP * HEAP_PER_CELL)
 	_rough_mmi = _heap_instance(_rough_mm, rough, "HeapRough")
 	_smooth_mmi = _heap_instance(_smooth_mm, smooth, "HeapSmooth")
 	# Piece 23: fixed-budget clear glass bucket. The nearest HEAP_GLASS_BUDGET
@@ -2386,7 +2560,7 @@ func spawn_gas_barrel(pos: Vector3, impulse: Vector3) -> void:
 	)
 	body.set_meta("group_center", pos)
 	body.set_meta("material", VoxelMaterials.METAL)
-	body.set_meta("tick", Time.get_ticks_msec())
+	body.set_meta("tick", int(_sim_ms))
 	_activate(body)
 	body.set_meta("barrel", true)
 	body.set_meta("fuse", 2.4)
@@ -2632,6 +2806,7 @@ func reset_all() -> void:
 	_merge_queue.clear()
 	_clear_heap()
 	_last_impact_msec = 0
+	_last_world_hit = -10000
 	_silence_msec = 0
 	_idle_since = 0
 	_hushed = false
@@ -2661,6 +2836,11 @@ func reset_all() -> void:
 	_sag_dropped = 0
 	_sag_last_delay_ms = 0.0
 	_sag_max_tilt = 0.0
+	_crush_hits = 0
+	_secondary_crush = 0
+	_retired_total = 0
+	_deburden_merges = 0
+	_lean_progress_rad = 0.0
 	_woken_total = 0
 	_glass_batches = 0
 	_glass_pieces = 0
@@ -2680,7 +2860,13 @@ func live_count() -> int:
 
 
 func material_reaction_stats() -> Dictionary:
-	return {"glass_batches": _glass_batches, "glass_pieces": _glass_pieces, "hinge_drops": _hinge_drops, "cracked_pieces": _cracked_pieces}
+	return {"glass_batches": _glass_batches, "glass_pieces": _glass_pieces, "hinge_drops": _hinge_drops, "cracked_pieces": _cracked_pieces,
+		"rebreaks": _rebreak_total, "max_split_depth": _split_max_depth, "rubble_children": _rubble_children_total}
+
+
+## Piece 13: rubble-from-rubble report for the reaction gate.
+func rubble_reaction_stats() -> Dictionary:
+	return {"rebreaks": _rebreak_total, "max_split_depth": _split_max_depth, "rubble_children": _rubble_children_total}
 
 
 func peak_live_count() -> int:
@@ -2718,6 +2904,40 @@ func settled_count() -> int:
 	return _settled_total
 
 
+## Piece 12 structural/contact counters for the physics gate.
+func physics_stats() -> Dictionary:
+	return {
+		"crush_hits": _crush_hits,
+		"secondary_crush": _secondary_crush,
+		"retired": _retired_total,
+		"deburden_merges": _deburden_merges,
+		"lean_progress_rad": _lean_progress_rad,
+		"peak_speed": _peak_speed_seen,
+		"merged": _heap_merged,
+		"settled": _settled_total,
+		"sleep_settles": _sleep_probe_settles,
+		"wedge_settles": _wedge_settles,
+		"bodies_pool": _bodies.size(),
+	}
+
+
+## Resting live bodies that are frozen and asleep, and moving ones still awake.
+func rest_stats() -> Dictionary:
+	var resting := 0
+	var sleeping := 0
+	var awake := 0
+	for body in _active:
+		if not is_instance_valid(body):
+			continue
+		if bool(body.get_meta("settled", false)):
+			resting += 1
+			if body.freeze and body.sleeping:
+				sleeping += 1
+		elif not body.freeze:
+			awake += 1
+	return {"resting": resting, "sleeping": resting, "sleeping_bodies": sleeping, "awake": awake, "live": _live}
+
+
 ## Milliseconds from the last impact sound to the moment the debris layer went
 ## silent. 0 means it has not gone quiet yet.
 func impact_to_silence_ms() -> float:
@@ -2731,7 +2951,7 @@ func impact_to_silence_ms() -> float:
 func last_impact_age_ms() -> float:
 	if _last_impact_msec <= 0:
 		return 0.0
-	return float(Time.get_ticks_msec() - _last_impact_msec)
+	return maxf(0.0, _sim_ms - float(_last_impact_msec))
 
 
 func moving_count() -> int:
@@ -2833,6 +3053,9 @@ func worst_op() -> String:
 
 
 func reset_stats() -> void:
+	_rebreak_total = 0
+	_split_max_depth = 0
+	_rubble_children_total = 0
 	_worst_usec = 0
 	_worst_spawn_usec = 0
 	_peak_live = _live

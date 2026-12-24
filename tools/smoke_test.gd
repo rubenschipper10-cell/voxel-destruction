@@ -100,7 +100,7 @@ func _check_static() -> void:
 		"move_forward", "move_back", "move_left", "move_right", "jump",
 		"sprint", "fire", "pause", "weapon_1", "weapon_2", "weapon_3",
 		"weapon_4", "weapon_5", "weapon_6", "weapon_7", "weapon_8", "weapon_9", "detonate", "reload", "reset_map",
-		"toggle_fly", "fly_down",
+		"toggle_fly", "fly_down", "slow_motion",
 	]:
 		if not InputMap.has_action(action):
 			push_error("smoke: missing input action %s" % action)
@@ -303,8 +303,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.16.0" or Updater.compare_versions("0.16.0", running) != 0:
-		push_error("smoke: running version is not 0.16.0 (%s)" % running)
+	if running != "0.17.0" or Updater.compare_versions("0.17.0", running) != 0:
+		push_error("smoke: running version is not 0.17.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")

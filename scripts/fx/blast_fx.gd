@@ -393,10 +393,10 @@ static func _shock_sheet_template() -> ShaderMaterial:
 	mat.shader = SHOCK_SHADER
 	mat.set_shader_parameter("billboard", true)
 	mat.set_shader_parameter("strength", 0.050)
-	mat.set_shader_parameter("alpha", 0.78)
-	mat.set_shader_parameter("glow", 0.16)
+	mat.set_shader_parameter("alpha", 0.95)
+	mat.set_shader_parameter("glow", 0.26)
 	mat.set_shader_parameter("tint", Color(1.0, 0.5, 0.13))
-	mat.set_shader_parameter("ring_width", 0.14)
+	mat.set_shader_parameter("ring_width", 0.18)
 	_shock_sheet_tpl = mat
 	return _shock_sheet_tpl
 
@@ -413,7 +413,7 @@ static func _shock_rim_template() -> StandardMaterial3D:
 	mat.albedo_color = Color(1.0, 0.6, 0.3, 0.16)
 	mat.emission_enabled = true
 	mat.emission = Color(1.0, 0.6, 0.3)
-	mat.emission_energy_multiplier = 0.80
+	mat.emission_energy_multiplier = 1.45
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.disable_receive_shadows = true
 	_shock_rim_tpl = mat
@@ -430,14 +430,30 @@ static func _flash_template() -> StandardMaterial3D:
 	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	mat.billboard_keep_scale = true
 	mat.albedo_texture = _soft_dot()
-	mat.albedo_color = Color(1.0, 0.42, 0.10, 0.18)
+	mat.albedo_color = Color(1.0, 0.62, 0.24, 0.36)
 	mat.emission_enabled = true
-	mat.emission = Color(1.0, 0.36, 0.07)
-	mat.emission_energy_multiplier = 0.65
+	mat.emission = Color(1.0, 0.52, 0.18)
+	mat.emission_energy_multiplier = 1.15
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.disable_receive_shadows = true
 	_flash_tpl = mat
 	return _flash_tpl
+
+
+## Piece 11: every shared material the effects use, for the load-time warm
+## draw in ShaderWarmup. Building them is not enough on a real GPU: a shader
+## is compiled the first time a frame draws it.
+static func warm_materials() -> Array[Material]:
+	var out: Array[Material] = []
+	out.append(_smoke_material_or_create())
+	out.append(_fire_material_or_create())
+	out.append(_fire_mix_template())
+	out.append(_shock_sheet_template())
+	out.append(_shock_rim_template())
+	out.append(_flash_template())
+	out.append(_gas_template())
+	out.append(_halo_template())
+	return out
 
 
 ## Builds the shared materials and a starter pool of emitters at scene load,
@@ -475,6 +491,18 @@ static func _scale_curve_texture() -> CurveTexture:
 	_scale_curve_tex = CurveTexture.new()
 	_scale_curve_tex.curve = scale_curve
 	return _scale_curve_tex
+
+## Piece 14: smoke and fire plumes climb and thin. Puffs swell to a fat middle
+## then shrink to wisps at the end of their life, on every preset.
+static func _smoke_rise_curve() -> CurveTexture:
+	var c := Curve.new()
+	c.add_point(Vector2(0.0, 0.55))
+	c.add_point(Vector2(0.32, 1.30))
+	c.add_point(Vector2(1.0, 0.30))
+	var t := CurveTexture.new()
+	t.curve = c
+	return t
+
 
 
 static func _reset_puff_process(process: ParticleProcessMaterial) -> void:
@@ -713,8 +741,8 @@ static func spawn(parent: Node, pos: Vector3, profile := "rocket", normal := Vec
 	# world cells and stay after the smoke is gone. Sonic and hammer hits leave
 	# no soot. The world spreads the grid walk over a few frames.
 	if world != null and profile != "sonic" and profile != "hammer":
-		var look_reach := clampf(1.2 + float(data["scale"]) * 1.4 + float(data["core"]) * 0.35, 1.8, 8.5)
-		var look_strength := clampf(0.55 + float(data["core"]) * 0.12, 0.60, 1.0)
+		var look_reach := clampf((1.2 + float(data["scale"]) * 1.4 + float(data["core"]) * 0.35) * 1.18, 2.2, 9.8)
+		var look_strength := clampf((0.55 + float(data["core"]) * 0.12) * 1.28, 0.78, 1.0)
 		if world.has_method("scorch_blast"):
 			world.call("scorch_blast", anchor_pos, look_reach, look_strength)
 		if (surface == "ground" or (surface == "wall" and anchor_pos.y < 2.2)) and world.has_method("wet_road"):
@@ -1021,7 +1049,7 @@ static func _fireball(root: Node3D, data: Dictionary, profile: String, lite := f
 	# Piece 16: a mottled fire surface and a rotating body break the flat
 	# orange disc into a ball of fire. The noise texture gives light and dark
 	# lobes on the ball itself, not just at its silhouette.
-	var hr := 0.48 * core * sm
+	var hr := 0.56 * core * sm
 	var heart := _sphere(root, hr, Color(1.0, 0.40, 0.06), 0.0, 0.95)
 	heart.name = "FireCoreShell"
 	heart.scale = Vector3.ONE * (hr * 0.56)
@@ -1341,10 +1369,10 @@ static func _shockwave(root: Node3D, data: Dictionary) -> void:
 	var reach := 3.8 * ring * sm
 	var tint: Color = data["dust_tint"]
 	var hot: Color = data["hot"]
-	_shock_sheet(root, reach, 0.050, 0.42 * lm, 0.0, hot, data)
+	_shock_sheet(root, reach, 0.080, 0.42 * lm, 0.0, hot, data)
 	_shock_rim(root, reach * 0.92, 0.34 * lm, 0.04 * lm, hot, tint, data)
 	if ring >= 1.3:
-		_shock_sheet(root, reach * 1.55, 0.040, 0.66 * lm, 0.05, hot, data)
+		_shock_sheet(root, reach * 1.55, 0.066, 0.66 * lm, 0.05, hot, data)
 		_shock_rim(root, reach * 1.46, 0.62 * lm, 0.05, hot, tint, data)
 
 
@@ -1387,7 +1415,7 @@ static func _shock_rim(root: Node3D, reach: float, duration: float, delay: float
 	mat.billboard_keep_scale = true
 	mat.albedo_texture = _ring_texture()
 	var rim_col := tint.lerp(dust_tint.lightened(0.35), 0.35) if surface != "air" else tint
-	mat.albedo_color = Color(rim_col.r, rim_col.g, rim_col.b, 0.16)
+	mat.albedo_color = Color(rim_col.r, rim_col.g, rim_col.b, 0.30)
 	mat.emission_enabled = true
 	mat.emission = rim_col
 	mat.emission_energy_multiplier = 0.80
@@ -1639,9 +1667,10 @@ static func _smoke(root: Node3D, data: Dictionary, _profile: String) -> void:
 	p.emission_sphere_radius = 0.38 * scale * sm
 	p.direction = Vector3.UP
 	p.spread = 56.0
-	p.initial_velocity_min = 0.7 * scale
-	p.initial_velocity_max = 2.2 * scale
-	p.gravity = Vector3(WIND.x * 0.45, 0.72, WIND.z * 0.45)
+	p.initial_velocity_min = 0.9 * scale
+	p.initial_velocity_max = 2.9 * scale
+	p.gravity = Vector3(WIND.x * 0.45, 1.05, WIND.z * 0.45)
+	p.scale_curve = _smoke_rise_curve()
 	p.damping_min = 1.25
 	p.damping_max = 2.4
 	p.scale_min = 0.68
@@ -1664,9 +1693,10 @@ static func _smoke(root: Node3D, data: Dictionary, _profile: String) -> void:
 	b.emission_sphere_radius = 0.85 * scale * sm
 	b.direction = Vector3(0.0, 0.8, 0.0)
 	b.spread = 74.0
-	b.initial_velocity_min = 1.0 * scale
-	b.initial_velocity_max = 2.8 * scale
-	b.gravity = Vector3(WIND.x * 0.95, 0.65, WIND.z * 0.95)
+	b.initial_velocity_min = 1.2 * scale
+	b.initial_velocity_max = 3.5 * scale
+	b.gravity = Vector3(WIND.x * 0.95, 0.95, WIND.z * 0.95)
+	b.scale_curve = _smoke_rise_curve()
 	b.damping_min = 0.7
 	b.damping_max = 1.8
 	b.scale_min = 0.64
@@ -1714,7 +1744,8 @@ static func _smoke(root: Node3D, data: Dictionary, _profile: String) -> void:
 			o.spread = 180.0
 			o.initial_velocity_min = 0.5 * scale
 			o.initial_velocity_max = 1.5 * scale
-		o.gravity = Vector3(WIND.x * 0.45, 0.30, WIND.z * 0.45)
+		o.gravity = Vector3(WIND.x * 0.45, 0.55, WIND.z * 0.45)
+		o.scale_curve = _smoke_rise_curve()
 		o.damping_min = 1.2
 		o.damping_max = 2.4
 		o.scale_min = 0.58
@@ -1827,10 +1858,10 @@ static func _flash_card(root: Node3D, size: float) -> void:
 	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mesh)
 	mesh.position = Vector3.UP * 0.22
-	mesh.scale = Vector3.ONE * size * 0.22
+	mesh.scale = Vector3.ONE * size * 0.34
 	var lm := life_mul()
-	var grow_time := 0.075 * lm
-	var fade_time := 0.09 * lm
+	var grow_time := 0.095 * lm
+	var fade_time := 0.14 * lm
 	var flash_tw := mesh.create_tween()
 	flash_tw.tween_property(mesh, "scale", Vector3.ONE * size, grow_time) \
 		.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
@@ -2200,10 +2231,10 @@ static func _fire_ramp(hot: Color, deep: Color) -> Texture2D:
 	gradient.offsets = PackedFloat32Array([0.0, 0.06, 0.22, 0.48, 0.70, 0.88, 1.0])
 	gradient.colors = PackedColorArray([
 		Color(1.0, 0.38, 0.07, 0.0),
-		Color(1.0, 0.30, 0.05, 0.60),
-		Color(1.0, 0.22, 0.03, 0.74),
-		Color(hot.r * 0.92, hot.g * 0.45, hot.b * 0.25, 0.78),
-		Color(deep.r * 1.12, deep.g * 0.74, deep.b * 0.58, 0.66),
+		Color(1.0, 0.52, 0.10, 0.72),
+		Color(1.0, 0.40, 0.06, 0.86),
+		Color(minf(1.0, hot.r * 0.96), minf(1.0, hot.g * 0.74), hot.b * 0.32, 0.88),
+		Color(minf(1.0, deep.r * 1.10), minf(1.0, deep.g * 0.92), deep.b * 0.66, 0.76),
 		Color(0.24, 0.20, 0.18, 0.28),
 		Color(0.15, 0.13, 0.12, 0.0),
 	])

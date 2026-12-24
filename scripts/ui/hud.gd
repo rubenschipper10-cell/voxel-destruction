@@ -11,6 +11,8 @@ const SLOT_BG := Color(0.10, 0.12, 0.15, 0.70)
 const SLOT_BG_ON := Color(0.85, 0.50, 0.16, 0.92)
 const TEXT_DIM := Color(0.78, 0.81, 0.87, 0.95)
 const TEXT_ON := Color(0.10, 0.08, 0.05, 1.0)
+## Burning cells at which the fire warning line appears.
+const FIRE_WARN_COUNT := 20
 
 signal check_updates_pressed
 signal update_pressed
@@ -35,6 +37,9 @@ var _slot_keys: Array[String] = []
 var _slot_shorts: Array[String] = []
 var _ammo_text: Array = []
 var _shake_value: Label
+var _slow_value: Label
+var _slow_label: Label
+var _fire_label: Label
 var _preset_option: OptionButton
 var _window_option: OptionButton
 var _resolution_option: OptionButton
@@ -69,6 +74,25 @@ func set_paused(value: bool) -> void:
 func set_flying(value: bool) -> void:
 	if _fly_label != null:
 		_fly_label.visible = value
+
+
+## Small line at the top that shows slow motion is on and its set speed.
+func set_slow_motion(active: bool, factor: float) -> void:
+	if _slow_label == null:
+		return
+	_slow_label.visible = active
+	_slow_label.text = "SLOW MOTION  %.2fx" % clampf(factor, 0.1, 0.9)
+
+
+## Warning line at the top when the fire grows large. pending is accepted for
+## callers that want to add it later; the shown count is burning cells.
+func set_fire(burning: int, _pending: int = 0) -> void:
+	if _fire_label == null:
+		return
+	var active := burning >= FIRE_WARN_COUNT
+	_fire_label.visible = active
+	if active:
+		_fire_label.text = "FIRE SPREADING  %d cells" % burning
 
 
 ## Builds the weapon chips: key, short name and ammo. Safe to call twice.
@@ -167,7 +191,8 @@ func _build() -> void:
 	_destroyed_label.position = Vector2(22.0, 44.0)
 	root.add_child(_destroyed_label)
 
-	var hint := _make_label("WASD move   Shift sprint   Space jump   V fly   1-9 weapon   Left click fire   G detonate   F reload   R reset map   Esc pause", 15)
+	var hint := _make_label("WASD move   Shift sprint   Space jump   V fly   1-9 weapon   Click fire   G detonate   F reload   Q slow motion   R reset   Esc pause", 15)
+	hint.name = "ControlsHint"
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-480.0, -46.0)
 	hint.size = Vector2(960.0, 24.0)
@@ -191,6 +216,26 @@ func _build() -> void:
 	_fly_label.add_theme_color_override("font_color", Color(0.55, 0.85, 1.0, 0.95))
 	_fly_label.visible = false
 	root.add_child(_fly_label)
+
+	_slow_label = _make_label("SLOW MOTION  0.25x", 17)
+	_slow_label.name = "SlowMotion"
+	_slow_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_slow_label.position = Vector2(-220.0, 116.0)
+	_slow_label.size = Vector2(440.0, 26.0)
+	_slow_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_slow_label.add_theme_color_override("font_color", Color(0.62, 0.84, 1.0, 0.96))
+	_slow_label.visible = false
+	root.add_child(_slow_label)
+
+	_fire_label = _make_label("FIRE SPREADING  0 cells", 17)
+	_fire_label.name = "FireWarning"
+	_fire_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_fire_label.position = Vector2(-220.0, 148.0)
+	_fire_label.size = Vector2(440.0, 26.0)
+	_fire_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_fire_label.add_theme_color_override("font_color", Color(1.0, 0.58, 0.26, 0.97))
+	_fire_label.visible = false
+	root.add_child(_fire_label)
 
 	_note = _make_label("", 18)
 	_note.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -331,10 +376,10 @@ func _build_graphics_panel(parent: Control) -> void:
 	title.position = Vector2(20.0, 12.0)
 	panel.add_child(title)
 
-	_preset_option = _make_option(panel, "Preset", 50.0, GameSettings.PRESET_NAMES, GameSettings.preset)
+	_preset_option = _make_option(panel, "Preset", 40.0, GameSettings.PRESET_NAMES, GameSettings.preset)
 	_preset_option.item_selected.connect(_on_preset_selected)
 
-	_window_option = _make_option(panel, "Window mode", 92.0, ["Fullscreen", "Borderless", "Windowed"], GameSettings.window_mode)
+	_window_option = _make_option(panel, "Window mode", 76.0, ["Fullscreen", "Borderless", "Windowed"], GameSettings.window_mode)
 	_window_option.item_selected.connect(_on_window_selected)
 
 	var names: Array[String] = []
@@ -343,17 +388,17 @@ func _build_graphics_panel(parent: Control) -> void:
 	var index := GameSettings.RESOLUTIONS.find(GameSettings.resolution)
 	if index < 0:
 		index = 2
-	_resolution_option = _make_option(panel, "Resolution", 134.0, names, index)
+	_resolution_option = _make_option(panel, "Resolution", 112.0, names, index)
 	_resolution_option.item_selected.connect(_on_resolution_selected)
 
 	var shake_label := _make_label("Screen shake", 16)
-	shake_label.position = Vector2(20.0, 182.0)
+	shake_label.position = Vector2(20.0, 154.0)
 	shake_label.size = Vector2(180.0, 24.0)
 	panel.add_child(shake_label)
 
 	var slider := HSlider.new()
 	slider.name = "ShakeSlider"
-	slider.position = Vector2(200.0, 174.0)
+	slider.position = Vector2(200.0, 146.0)
 	slider.size = Vector2(330.0, 32.0)
 	slider.min_value = 0.0
 	slider.max_value = 100.0
@@ -363,14 +408,38 @@ func _build_graphics_panel(parent: Control) -> void:
 	panel.add_child(slider)
 
 	_shake_value = _make_label("%d%%" % GameSettings.shake, 16)
-	_shake_value.position = Vector2(540.0, 182.0)
+	_shake_value.position = Vector2(540.0, 154.0)
 	_shake_value.size = Vector2(60.0, 24.0)
 	_shake_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	panel.add_child(_shake_value)
 	slider.value_changed.connect(_on_shake_changed)
 
-	var hint := _make_label("Saved automatically. Shake 0 = off. Esc to resume.", 14)
-	hint.position = Vector2(20.0, 220.0)
+	var slow_label := _make_label("Slow motion", 16)
+	slow_label.position = Vector2(20.0, 192.0)
+	slow_label.size = Vector2(180.0, 24.0)
+	panel.add_child(slow_label)
+
+	var slow_slider := HSlider.new()
+	slow_slider.name = "SlowSlider"
+	slow_slider.position = Vector2(200.0, 184.0)
+	slow_slider.size = Vector2(330.0, 32.0)
+	slow_slider.min_value = GameSettings.SLOW_MIN
+	slow_slider.max_value = GameSettings.SLOW_MAX
+	slow_slider.step = 0.05
+	slow_slider.value = GameSettings.slow_motion
+	slow_slider.mouse_filter = Control.MOUSE_FILTER_STOP
+	panel.add_child(slow_slider)
+
+	_slow_value = _make_label("%.2fx" % GameSettings.slow_motion, 16)
+	_slow_value.name = "SlowValue"
+	_slow_value.position = Vector2(540.0, 192.0)
+	_slow_value.size = Vector2(60.0, 24.0)
+	_slow_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	panel.add_child(_slow_value)
+	slow_slider.value_changed.connect(_on_slow_changed)
+
+	var hint := _make_label("Saved automatically. Shake 0 = off. Hold Q to slow the world. Esc to resume.", 14)
+	hint.position = Vector2(20.0, 222.0)
 	hint.modulate = Color(1.0, 1.0, 1.0, 0.6)
 	panel.add_child(hint)
 
@@ -589,6 +658,13 @@ func _on_shake_changed(value: float) -> void:
 	GameSettings.set_shake(amount)
 	if _shake_value != null:
 		_shake_value.text = "%d%%" % amount
+
+
+func _on_slow_changed(value: float) -> void:
+	var factor := clampf(snappedf(value, 0.05), GameSettings.SLOW_MIN, GameSettings.SLOW_MAX)
+	GameSettings.set_slow_motion(factor)
+	if _slow_value != null:
+		_slow_value.text = "%.2fx" % factor
 
 
 func _on_window_selected(index: int) -> void:

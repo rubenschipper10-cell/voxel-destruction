@@ -48,6 +48,12 @@ var _wait_t := -0.5
 var _case_results: Array[Dictionary] = []
 var _failed := false
 var _force_slow := false
+## --fire keeps a big warehouse fire burning through the blast and collapse
+## cases, so the budget includes a live fire (Piece 33).
+var _with_fire := false
+var _fire_case := false
+var _fire_node: Node
+var _fire_feed_t := 0.0
 
 
 func _initialize() -> void:
@@ -79,6 +85,10 @@ func _parse_args() -> void:
 			continue
 		if arg == "--slow":
 			_force_slow = true
+			i += 1
+			continue
+		if arg == "--fire":
+			_with_fire = true
 			i += 1
 			continue
 		if arg.begins_with("--case="):
@@ -145,14 +155,33 @@ func _run_rep() -> void:
 		_weapons.call("set_active", 3)
 		await create_timer(0.30).timeout
 
+	# Optional live fire for the blast and collapse cases: light the wooden
+	# warehouse corner and keep feeding it while the case runs.
+	_fire_case = _with_fire and (case_name == "blast" or case_name == "collapse")
+	_fire_feed_t = 0.0
+	if _fire_case:
+		_fire_node = _main.get_node_or_null("Fire")
+		_fire_feed()
+		await create_timer(0.35).timeout
+		extra += " fire=1"
 	# Measure: the event and the full tail (same windows as the gate tests).
 	FrameProfiler.pace_collision_skips = 0
 	FrameProfiler.pace_debris_skips = 0
 	FrameProfiler.start_measure()
 	_measuring = true
-	if case_name == "collapse" or case_name == "smoke":
+	if case_name == "collapse":
 		# The rocket impacts are the frames of interest; 16 shots at the base
 		# of the four apartment walls, then a 6 s settle tail.
+		for side in SIDES:
+			var right: Vector3 = side["right"]
+			var yaw: float = side["yaw"]
+			for k in 4:
+				_teleport(side["pos"] + right * ((k - 1.5) * 4.0), yaw)
+				await _wait_fire(0.15)
+				_weapons.call("fire")
+				await _wait_fire(1.2)
+		await _wait_fire(COLLAPSE_TAIL)
+	elif case_name == "smoke":
 		for side in SIDES:
 			var right: Vector3 = side["right"]
 			var yaw: float = side["yaw"]
@@ -172,12 +201,16 @@ func _run_rep() -> void:
 			_debris.call("spawn_rubble", result["positions"], result["materials"], SPOT)
 			_debris.call("shockwave", SPOT, 24.0, 30.0)
 		BlastFX.spawn(_main, SPOT, "c4", Vector3.UP, VoxelMaterials.CONCRETE, false)
-		extra = " cells=%d carve_ms=%.2f" % [cells, carve_ms]
-		await create_timer(BLAST_DURATION).timeout
+		extra = " cells=%d carve_ms=%.2f fire=%d" % [cells, carve_ms, 1 if _fire_case else 0]
+		await _wait_fire(BLAST_DURATION)
 	elif case_name == "nuke":
 		_weapons.call("fire")
 		await create_timer(NUKE_DURATION).timeout
 	var frames := FrameProfiler.stop_measure()
+	# Frame 0 closes with the engine delta of the frame that started before
+	# start_measure(); that delta belongs to the wait before the measurement,
+	# not to any work in the measured run. Keep its wall time out of the stats.
+	frames = frames.filter(func(entry: Dictionary) -> bool: return int(entry["index"]) > 0)
 	_measuring = false
 	var cal_after := FrameProfiler.calibrate(CAL_ITERATIONS, CAL_TRIALS)
 	if _force_slow:
@@ -191,6 +224,30 @@ func _run_rep() -> void:
 		_case_results.clear()
 	_running = false
 	_wait_t = -0.15
+
+
+func _fire_feed() -> void:
+	if not _fire_case or _fire_node == null:
+		return
+	_fire_feed_t = 0.0
+	# The warehouse south-west wall corner: wood on both walls, near the cap
+	# on MEDIUM and well stoked on every preset.
+	_fire_node.call("ignite", Vector3(9.0, 2.6, 45.0), 3.5)
+
+
+## Waits the case window; with --fire it re-feeds the fire every 1.2 s.
+func _wait_fire(seconds: float) -> void:
+	if not _fire_case:
+		await create_timer(seconds).timeout
+		return
+	var left := seconds
+	while left > 0.0:
+		var step := minf(left, 0.4)
+		await create_timer(step).timeout
+		left -= step
+		_fire_feed_t += step
+		if _fire_feed_t >= 1.2:
+			_fire_feed()
 
 
 func _teleport(pos: Vector3, yaw: float) -> void:

@@ -1,6 +1,8 @@
 class_name CollapseManager
 extends Node
 
+const ReactionRulesScript := preload("res://scripts/world/reaction_rules.gd")
+
 ## Watches every destroyed region, recomputes the support map there and turns
 ## cells that lost their support into falling pieces at once. A cut fails the
 ## structure above it in the same frame: there is no sag timer and no queue
@@ -49,6 +51,13 @@ var _defer := false
 ## up to a 60-120 ms hitch. One frame, one budget.
 var _budget_frame := -1
 var _budget_spent := 0
+## Piece 38: when a ground support of a framed building is cut, run the
+## normal support pass over the whole footprint, bottom slice first.
+var _framed_at := {}
+## Piece 13: staged give-way counters for the reaction gate.
+var _staged_calls := 0
+var _edge_groups := 0
+var _core_groups := 0
 
 
 func _ready() -> void:
@@ -91,6 +100,10 @@ func _staged_step() -> void:
 	var part: AABB = _staged.pop_front()
 	var started := Time.get_ticks_usec()
 	var result := world.collapse_box(part, 300)
+	# A big slice can hold more than 300 cells. Finish the same slice before
+	# the next one, so the roof still comes down last.
+	if int(result["cells"]) >= 300:
+		_staged.push_front(part)
 	var staged_used := Time.get_ticks_usec() - started
 	_worst_usec = maxi(_worst_usec, staged_used)
 	_budget_frame = Engine.get_process_frames()
@@ -135,6 +148,32 @@ func _on_region_destroyed(box: AABB) -> void:
 		return
 	FrameProfiler.enter("collapse")
 	var hole := box.get_center()
+	# Piece 38: a low cut in a framed building starts a full-footprint support
+	# pass. The fall itself still comes from the support map, not an animation.
+	if world != null and not world.framed_zones.is_empty():
+		var now_ms := Time.get_ticks_msec()
+		for zi in world.framed_zones.size():
+			var zone: AABB = world.framed_zones[zi]
+			if box.position.y > zone.position.y + 3.0:
+				continue
+			if box.position.x > zone.end.x or box.end.x < zone.position.x or box.position.z > zone.end.z or box.end.z < zone.position.z:
+				continue
+			if now_ms - int(_framed_at.get(zi, -100000)) < 1800:
+				continue
+			# Only a cut that takes the ground base of the concrete core
+			# starts the full-footprint pass. Brick infill cuts stay local.
+			var core: Array = world.framed_cores[zi] if zi < world.framed_cores.size() else []
+			if core.is_empty():
+				continue
+			var core_gone := true
+			for c in core:
+				if world.cell_material(c.x, c.y, c.z) != 0:
+					core_gone = false
+					break
+			if not core_gone:
+				continue
+			_framed_at[zi] = now_ms
+			collapse_staged(zone, 8)
 	# Always scan a little above the cut. A thin ceiling or wall cut can have no
 	# cells of its own, and the cells that must fail are just outside that box.
 	for part in _split(_grow(box, 1.5)):
@@ -296,6 +335,8 @@ func _spawn_staged(groups: Array, lean_dir: Vector3, count: int, centre: Vector3
 	var core_hold := base
 	var n := groups.size()
 	if n <= 1:
+		_staged_calls += 1
+		_core_groups += 1
 		debris.call("spawn_chunks", groups, lean_dir, core_hold, 1.1, 0.25)
 		return
 	var mean := Vector3.ZERO
@@ -322,9 +363,13 @@ func _spawn_staged(groups: Array, lean_dir: Vector3, count: int, centre: Vector3
 		elif core.is_empty():
 			core.append(edge.pop_back())
 	if not edge.is_empty():
+		_staged_calls += 1
+		_edge_groups += edge.size()
 		debris.call("spawn_chunks", edge, lean_dir, edge_hold, 0.85, 0.85)
 	if not core.is_empty():
+		_core_groups += core.size()
 		debris.call("spawn_chunks", core, lean_dir, core_hold, 1.15, 0.50)
+	_staged_calls += 1
 
 
 func _sag_hold(groups: Array, count: int) -> float:
@@ -332,13 +377,10 @@ func _sag_hold(groups: Array, count: int) -> float:
 	var mat := 0
 	if not groups.is_empty():
 		mat = int((groups[0] as Dictionary).get("material", 0))
-	match mat:
-		VoxelMaterials.WOOD:
-			hold -= 0.04
-		VoxelMaterials.BRICK:
-			hold += 0.03
-		VoxelMaterials.METAL:
-			hold += 0.08
+	# Piece 13: the material rule row sets how long the piece hangs before it
+	# gives way, so weak kinds drop first and framed concrete hangs longest.
+	var rule := ReactionRulesScript.profile(ReactionRulesScript.kind_for(mat))
+	hold *= float(rule.get("hold_mul", 1.0))
 	return maxf(0.16, hold)
 
 
@@ -373,6 +415,11 @@ func _grow(box: AABB, margin: float) -> AABB:
 	return AABB(box.position - Vector3.ONE * margin, box.size + Vector3.ONE * margin * 2.0)
 
 
+## Piece 13: staged give-way report for the reaction gate.
+func reaction_stats() -> Dictionary:
+	return {"staged_calls": _staged_calls, "edge_groups": _edge_groups, "core_groups": _core_groups}
+
+
 func clear() -> void:
 	_queue.clear()
 	_staged.clear()
@@ -381,6 +428,9 @@ func clear() -> void:
 	_releases = 0
 	_dust_events = 0
 	_last_dust_centre = Vector3.ZERO
+	_staged_calls = 0
+	_edge_groups = 0
+	_core_groups = 0
 
 
 ## How many real collapse dust calls fired since the last clear, and where the

@@ -5,6 +5,9 @@ extends RefCounted
 
 const PATH := "user://settings.cfg"
 const PRESET_NAMES := ["LOW", "MEDIUM", "HIGH", "ULTRA"]
+const SLOW_MIN := 0.1
+const SLOW_MAX := 0.9
+const SLOW_DEFAULT := 0.25
 const RESOLUTIONS := [
 	Vector2i(1280, 720),
 	Vector2i(1600, 900),
@@ -18,6 +21,9 @@ static var resolution := Vector2i(1920, 1080)
 ## Screen shake strength, 0 to 100. 0 is off. 25 is the default: a hard cut
 ## from what the game used before, so explosions never fight the mouse.
 static var shake := 25
+## World speed while the slow motion key is held: 1.0 is normal, 0.25 is a
+## quarter speed. Saved between runs with the other settings.
+static var slow_motion := SLOW_DEFAULT
 static var loaded := false
 
 
@@ -31,6 +37,7 @@ static func load_settings() -> void:
 	loaded = true
 	var cfg := ConfigFile.new()
 	if cfg.load(PATH) != OK:
+		slow_motion = SLOW_DEFAULT
 		return
 	preset = clampi(int(cfg.get_value("graphics", "preset", 1)), 0, 3)
 	window_mode = clampi(int(cfg.get_value("graphics", "window_mode", 0)), 0, 2)
@@ -38,6 +45,11 @@ static func load_settings() -> void:
 	if res is Vector2i:
 		resolution = res
 	shake = clampi(int(cfg.get_value("graphics", "shake", 25)), 0, 100)
+	var slow: Variant = cfg.get_value("gameplay", "slow_motion", SLOW_DEFAULT)
+	if slow is float or slow is int:
+		slow_motion = clampf(float(slow), SLOW_MIN, SLOW_MAX)
+	else:
+		slow_motion = SLOW_DEFAULT
 
 
 static func save_settings() -> void:
@@ -46,6 +58,7 @@ static func save_settings() -> void:
 	cfg.set_value("graphics", "window_mode", window_mode)
 	cfg.set_value("graphics", "resolution", resolution)
 	cfg.set_value("graphics", "shake", shake)
+	cfg.set_value("gameplay", "slow_motion", slow_motion)
 	cfg.save(PATH)
 
 
@@ -57,6 +70,11 @@ static func set_preset(value: int, tree: SceneTree) -> void:
 
 static func set_shake(value: int) -> void:
 	shake = clampi(value, 0, 100)
+	save_settings()
+
+
+static func set_slow_motion(value: float) -> void:
+	slow_motion = clampf(value, SLOW_MIN, SLOW_MAX)
 	save_settings()
 
 
