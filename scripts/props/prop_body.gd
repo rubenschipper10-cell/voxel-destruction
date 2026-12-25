@@ -59,6 +59,8 @@ var _size := Vector3.ONE
 var _folded := false
 var _scattered := false
 var _fold_angle := 0.0
+## Piece 18: a heavy slab landed on this prop and flattened it.
+var _flattened := false
 
 
 func setup(manager: Node, kind_name: String, size: Vector3, color: Color, mass_kg: float, is_fuel: bool, round_shape := false) -> void:
@@ -161,6 +163,7 @@ func reset_for_map() -> void:
 	_folded = false
 	_scattered = false
 	_fold_angle = 0.0
+	_flattened = false
 	_scorch = 0.0
 	_scorch_dir = Vector3.ZERO
 	_dent_amt = 0.0
@@ -332,7 +335,37 @@ func damage_state() -> Dictionary:
 		"dead": dead,
 		"folded": _folded,
 		"scattered": _scattered,
+		"flattened": _flattened,
 	}
+
+
+## Piece 18: a heavy piece landed on this prop. The body crumples: the mesh
+## squashes flat, a car loses its glass and takes a deep dent, and a fence or
+## rack folds down. Returns true on the first flatten.
+func flatten(point: Vector3, strength := 1.0) -> bool:
+	if dead:
+		return false
+	var first := not _flattened
+	_flattened = true
+	var amount := clampf(0.45 + strength * 0.30, 0.45, 0.85)
+	if _mesh != null:
+		_mesh.scale = Vector3(1.0 + amount * 0.25, maxf(0.16, 1.0 - amount), 1.0 + amount * 0.16)
+		if _folded:
+			_mesh.rotation = Vector3(1.05, 0.0, 0.0)
+	if kind in ["fence", "gate", "railing", "bikerack"]:
+		_folded = true
+		_fold_angle = 1.05
+	elif kind == "car":
+		_break_glass(1.0, point)
+		_set_dent(point, 1.0)
+	elif kind in ["hedge", "litter", "planter"]:
+		_scattered = true
+	freeze = false
+	sleeping = false
+	apply_central_impulse(Vector3(0.0, 0.15, 0.0) * mass)
+	if _manager != null and first:
+		_manager.call("prop_flattened", self)
+	return first
 
 
 func _push(point: Vector3, strength: float) -> void:

@@ -203,11 +203,20 @@ var _load_usec_total := 0
 var _load_usec_max := 0
 var _load_passes := 0
 var _glass_last_carve := 0
+## Piece 18 (0.18.0): structural stress from nearby blasts and fire heat.
+## It adds to the load a cell carries, so a later hit drops more than the
+## hole it makes.
+const STRESS_MAX := 4.0
+var _blast_stress_added := 0
+var _heat_strain_added := 0
 ## Piece 13: reaction counters for the material gate.
 var _finish_plaster := 0
 var _finish_tile := 0
 var _framed_fronts := 0
 var _fire_weakened := 0
+## Cell indices already counted as fire weakened, so repeat heat pulses do
+## not count the same cell again.
+var _fire_weakened_seen := {}
 var _front_kinds := {}
 var _rng := RandomNumberGenerator.new()
 var _gas_barrels: Array[Dictionary] = []
@@ -1983,6 +1992,118 @@ func add_pull_strain(centre: Vector3, radius: float, amount: float) -> int:
 	return count
 
 
+## Piece 18: a big blast beside a building weakens it even when it does not
+## touch it. Adds load to solid cells in a ball, strongest next to the hole.
+## Brick, wood and glass take more than concrete; framed concrete and metal
+## take little. The load stays until RESET MAP.
+func add_blast_stress(centre: Vector3, radius: float, strength: float) -> int:
+	if radius <= 0.0 or strength <= 0.0:
+		return 0
+	var min_x := maxi(0, int(floor((centre.x - radius) / CELL)))
+	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((centre.x + radius) / CELL)))
+	var min_y := maxi(GROUND_TOP + 1, int(floor((centre.y - radius) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((centre.y + radius) / CELL)))
+	var min_z := maxi(0, int(floor((centre.z - radius) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((centre.z + radius) / CELL)))
+	var radius_sq := radius * radius
+	var count := 0
+	for gz in range(min_z, max_z + 1):
+		for gy in range(min_y, max_y + 1):
+			for gx in range(min_x, max_x + 1):
+				var i := _idx(gx, gy, gz)
+				var mat := int(_grid[i])
+				if mat == 0 or mat == VoxelMaterials.ASPHALT:
+					continue
+				var factor := 0.0
+				if mat == VoxelMaterials.CONCRETE:
+					factor = 0.12 if _framed[i] != 0 else 0.30
+				elif mat == VoxelMaterials.BRICK:
+					factor = 0.48
+				elif mat == VoxelMaterials.WOOD:
+					factor = 0.55
+				elif mat == VoxelMaterials.GLASS:
+					factor = 0.38
+				elif mat == VoxelMaterials.METAL:
+					factor = 0.14
+				if factor <= 0.0:
+					continue
+				var off := _cell_pos(gx, gy, gz) - centre
+				var dist_sq := off.length_squared()
+				if dist_sq > radius_sq:
+					continue
+				var falloff := 1.0 - sqrt(dist_sq) / radius
+				var add := strength * falloff * factor
+				if add <= 0.001:
+					continue
+				var next := minf(STRESS_MAX, _strain[i] + add)
+				if next > _strain[i]:
+					_strain[i] = next
+					count += 1
+	_blast_stress_added += count
+	return count
+
+
+## Piece 18: fire heat weakens the structure around burning cells. Small load
+## on concrete, brick and wood near the heat, so a burning floor sags and
+## drops sooner.
+func add_heat_strain(centre: Vector3, radius: float, amount: float) -> int:
+	if radius <= 0.0 or amount <= 0.0:
+		return 0
+	var min_x := maxi(0, int(floor((centre.x - radius) / CELL)))
+	var max_x := mini(WORLD_CELLS.x - 1, int(ceil((centre.x + radius) / CELL)))
+	var min_y := maxi(GROUND_TOP + 1, int(floor((centre.y - radius) / CELL)))
+	var max_y := mini(WORLD_CELLS.y - 1, int(ceil((centre.y + radius) / CELL)))
+	var min_z := maxi(0, int(floor((centre.z - radius) / CELL)))
+	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((centre.z + radius) / CELL)))
+	var radius_sq := radius * radius
+	var count := 0
+	for gz in range(min_z, max_z + 1):
+		for gy in range(min_y, max_y + 1):
+			for gx in range(min_x, max_x + 1):
+				var i := _idx(gx, gy, gz)
+				var mat := int(_grid[i])
+				if mat != VoxelMaterials.CONCRETE and mat != VoxelMaterials.BRICK and mat != VoxelMaterials.WOOD:
+					continue
+				var off := _cell_pos(gx, gy, gz) - centre
+				var dist_sq := off.length_squared()
+				if dist_sq > radius_sq:
+					continue
+				var falloff := 1.0 - sqrt(dist_sq) / radius
+				var factor := 1.0
+				if mat == VoxelMaterials.CONCRETE:
+					factor = 0.45 if _framed[i] != 0 else 0.75
+				elif mat == VoxelMaterials.BRICK:
+					factor = 0.85
+				var add := amount * falloff * factor
+				if add <= 0.001:
+					continue
+				var next := minf(STRESS_MAX, _strain[i] + add)
+				if next > _strain[i]:
+					_strain[i] = next
+					count += 1
+	_heat_strain_added += count
+	# Fire heat that adds new load to the structure around it counts as a fire
+	# weakened cell in the reaction report (each cell once).
+	for gz2 in range(min_z, max_z + 1):
+		for gy2 in range(min_y, max_y + 1):
+			for gx2 in range(min_x, max_x + 1):
+				var j := _idx(gx2, gy2, gz2)
+				if not _fire_weakened_seen.has(j) and _strain[j] > 0.0:
+					var m2 := int(_grid[j])
+					if m2 != VoxelMaterials.CONCRETE and m2 != VoxelMaterials.BRICK and m2 != VoxelMaterials.WOOD:
+						continue
+					var o2 := _cell_pos(gx2, gy2, gz2) - centre
+					if o2.length_squared() <= radius_sq:
+						_fire_weakened_seen[j] = true
+						_fire_weakened += 1
+	return count
+
+
+## Piece 18: stress report for the collapse gate.
+func stress_stats() -> Dictionary:
+	return {"blast_stress_cells": _blast_stress_added, "heat_strain_cells": _heat_strain_added}
+
+
 func strain_at_cell(gx: int, gy: int, gz: int) -> float:
 	if not in_bounds(gx, gy, gz):
 		return 0.0
@@ -2087,7 +2208,9 @@ func weaken_cell(gx: int, gy: int, gz: int, level: int) -> bool:
 		_cracked_total += 1
 	if _tint_queue.size() < TINT_QUEUE_MAX:
 		_tint_queue.append(Vector4(gx, gy, gz, new_level))
-	_fire_weakened += 1
+	if not _fire_weakened_seen.has(i):
+		_fire_weakened_seen[i] = true
+		_fire_weakened += 1
 	return true
 
 
@@ -3107,6 +3230,9 @@ func reset_map() -> void:
 	_finish_tile = 0
 	_framed_fronts = 0
 	_fire_weakened = 0
+	_fire_weakened_seen.clear()
+	_blast_stress_added = 0
+	_heat_strain_added = 0
 	_front_kinds.clear()
 	_framed_version += 1
 	for chunk in chunks:

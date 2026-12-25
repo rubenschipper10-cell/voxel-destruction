@@ -86,21 +86,35 @@ const SPLIT_MAX_CELLS := 40
 const IMPACT_MIN_SPEED := 3.2
 const IMPACT_SPEED_DROP := 2.4
 const IMPACT_MAX := 8
+## Piece 18: more secondary breaks on the way down. Two world hits per frame
+## and a shorter gap keep a falling building biting the floors below, while
+## the same budgets keep one frame bounded.
 const WORLD_HIT_BUDGET := 1
-const WORLD_HIT_MOMENTUM := 3500.0
-const WORLD_HIT_GAP_MS := 150
+const WORLD_HIT_MOMENTUM := 3000.0
+const WORLD_HIT_GAP_MS := 100
 const PROP_KNOCK_BUDGET := 4
 const PROP_KNOCK_MOMENTUM := 900.0
+## Piece 18: a heavy body landing on props flattens them. Two per frame.
+const FLATTEN_BUDGET := 2
+const FLATTEN_MOMENTUM := 5200.0
+const FLATTEN_KINDS := ["car", "fence", "gate", "railing", "bikerack", "crate", "bench", "table", "chair", "pallet", "hedge", "litter", "planter", "bin", "sign", "barrier"]
+## Piece 18: a heavy piece crushes light debris near where it lands.
+const CRUSH_LIGHT_BUDGET := 3
+const CRUSH_LIGHT_SPEED := 4.0
+const CRUSH_LIGHT_MASS := 120.0
 ## Metal takes a hard hit as a dent first. The next hard hit tears it into
 ## long bent strips instead of crumbs.
 const METAL_DENTS_BEFORE_TEAR := 1
 
-const SETTLE_SPEED := 0.75
-const SETTLE_SPIN := 2.2
-const SETTLE_TIME := 0.16
+## Piece 18: a pile takes weight on top and goes still a little sooner.
+const SETTLE_SPEED := 0.85
+const SETTLE_SPIN := 2.6
+const SETTLE_TIME := 0.12
 ## After this many quiet support misses (0.32 s) a wedged body stays put even
 ## if the engine keeps it awake. Sleeping bodies settle in place at once.
-const SETTLE_WEDGE_MISSES := 12
+## Piece 18: a wedged body still for 8 quiet support misses (about 0.13 s of
+## checks) is held where it lies, so a pile with weight on top settles sooner.
+const SETTLE_WEDGE_MISSES := 8
 const MERGE_MAX_CELLS := 16
 ## A piece that leaves the world through a crater or a missed contact falls
 ## forever otherwise. It is recycled at this height.
@@ -113,16 +127,20 @@ const MAX_SPIN := 18.0
 ## A piece that comes to rest below the street surface is inside a blast hole
 ## under the road. Recycle it instead of leaving a stray body under the map.
 const LOST_BELOW_Y := 0.7
-const HEAP_CELL_CAP := 5000
+## Piece 18 closeout: one whole house cut is about 8200 cells, so a 5000-cell
+## cap filled mid-collapse and left the rest of the pile as live bodies that
+## never settled. The cap now holds a full building (and the fight after it).
+const HEAP_CELL_CAP := 16000
 ## Piece 23: fixed budget of merged glass instances drawn with the clear glass
 ## shader. The nearest N to the camera stay see-through; the rest use the
 ## frosted opaque heap shader. Selection is refreshed at most every 0.15 s.
 const HEAP_GLASS_BUDGET := 64
 const HEAP_GLASS_PICK_INTERVAL := 0.15
 ## One coarse box per merged piece makes a resting heap solid, so later rubble
-## lands on the pile instead of sinking through the picture. The cap keeps the
-## static heap body small; after it, pieces stay visual only.
-const HEAP_SHAPES_MAX := 420
+## lands on the pile instead of sinking through the picture. Piece 18 closeout:
+## a whole house needs more than 420 boxes; past the old cap the rest of the
+## heap was visual only, so upper rubble fell through it and never settled.
+const HEAP_SHAPES_MAX := 1600
 ## Piece 18: a blast wakes nearby merged heap pieces back into live bodies.
 ## The caps keep one hit from spawning the whole pile in a single frame.
 const WAKE_MIN_STRENGTH := 6.0
@@ -243,6 +261,7 @@ var _sleep_probe_settles := 0
 var _wedge_settles := 0
 var _fell_released := 0
 var _stuck_released := 0
+var _stuck_reasons := [0, 0, 0, 0]
 var _peak_speed_seen := 0.0
 var _rubble_made := 0
 var _live := 0
@@ -260,6 +279,13 @@ var _sag_max_tilt := 0.0
 ## Piece 12: structural response counters for the physics gate.
 var _crush_hits := 0
 var _secondary_crush := 0
+## Piece 18 counters: heavy-on-light crush, prop flatten, tip-over drops.
+var _light_crushed := 0
+var _crush_frame_n := 0
+var _flattens := 0
+var _flatten_frame_n := 0
+var _tip_drops := 0
+var _tip_max_angle := 0.0
 var _retired_total := 0
 var _deburden_merges := 0
 var _lean_progress_rad := 0.0
@@ -839,6 +865,8 @@ func _physics_process(delta: float) -> void:
 	_fx_this_frame = 0
 	_world_hits = 0
 	_prop_hits = 0
+	_flatten_frame_n = 0
+	_crush_frame_n = 0
 	_heavy_impacts = 0
 	_op = "check"
 	_sim_ms += delta * 1000.0
@@ -1185,6 +1213,15 @@ func _spawn_group(group: Dictionary, basis: Basis, pos: Vector3, push: float, or
 	body.mass = clampf(volume * DENSITY_KG[mat] * 0.04, 6.0, 1200.0)
 	body.linear_damp = LINEAR_DAMP[mat]
 	body.angular_damp = ANGULAR_DAMP[mat]
+	# Piece 18: small chips slide and roll less than big slabs, so a pile stays
+	# where it lands; big pieces keep a little more slide.
+	var cell_n := cells.size()
+	if cell_n <= 4:
+		body.linear_damp *= 1.45
+		body.angular_damp *= 1.6
+	elif cell_n >= 24:
+		body.linear_damp *= 0.85
+		body.angular_damp *= 0.85
 	body.physics_material_override = _phys[mat - 1]
 	body.linear_velocity = Vector3.ZERO
 	body.angular_velocity = Vector3.ZERO
@@ -1247,7 +1284,17 @@ func _spawn_group(group: Dictionary, basis: Basis, pos: Vector3, push: float, or
 				body.set_meta("hold_pivot", pivot0)
 				body.set_meta("hold_pos0", body.global_position)
 				body.set_meta("hold_basis0", body.global_basis)
-				body.set_meta("hold_lean_extra", minf(lean * 0.55, 0.10))
+				# Piece 18: a tall thin wall or column leans a long way before it
+				# drops (pivot at the base), so it tips over and falls flat instead
+				# of only reaching a small angle. Short slabs keep the old lean.
+				var aspect := size.y / maxf(maxf(size.x, size.z), 0.001)
+				var tall := aspect >= 1.8 and total >= 4 and size.y >= 1.4
+				var extra_max := minf(lean * 0.55, 0.10)
+				if tall:
+					extra_max = clampf(0.16 + (aspect - 1.8) * 0.14, 0.16, 0.45)
+				body.set_meta("tall", tall)
+				body.set_meta("aspect", aspect)
+				body.set_meta("hold_lean_extra", extra_max)
 		var now_ms := int(_sim_ms)
 		# Piece 23: the two outer strips let go 90 ms after the centre strip,
 		# so they cannot leave the wall on the same frame and sight line.
@@ -1680,7 +1727,19 @@ func _check_body(body: RigidBody3D, now: int) -> bool:
 			# Piece 18: the held panel leaves the wall face with a small outward
 			# push when its sag hold ends, so it clears the standing sides.
 			var push_dir: Vector3 = body.get_meta("lean_dir", Vector3.ZERO)
-			if push_dir.length_squared() > 0.001:
+			if bool(body.get_meta("tall", false)) and body.has_meta("hold_axis"):
+				# Piece 18: the tall piece keeps turning around its base after it
+				# lets go, so it tips over and falls flat instead of dropping
+				# upright. The tip counts for the collapse gate.
+				var tip_axis: Vector3 = body.get_meta("hold_axis", Vector3.ZERO)
+				var aspect := float(body.get_meta("aspect", 2.0))
+				var extra_ang := float(body.get_meta("hold_lean_extra", 0.2))
+				var rate := clampf(1.3 + aspect * 0.18, 1.5, 2.6)
+				if tip_axis.length_squared() > 0.001:
+					body.angular_velocity = tip_axis * rate
+				body.linear_velocity = push_dir * (0.35 + extra_ang * 1.2) + Vector3(0.0, -0.4, 0.0)
+				_tip_drops += 1
+			elif push_dir.length_squared() > 0.001:
 				var push_speed := float(body.get_meta("drop_push", 2.0))
 				body.linear_velocity = push_dir * push_speed + Vector3(0.0, -0.8, 0.0)
 				if bool(body.get_meta("hinge", false)):
@@ -1705,8 +1764,17 @@ func _check_body(body: RigidBody3D, now: int) -> bool:
 
 	var speed := body.linear_velocity.length()
 	var spin := body.angular_velocity.length()
+	if bool(body.get_meta("tall", false)):
+		var tilt_now := body.global_basis.y.angle_to(Vector3.UP)
+		if tilt_now > _tip_max_angle:
+			_tip_max_angle = tilt_now
 	if speed > _peak_speed_seen:
 		_peak_speed_seen = speed
+	# Piece 18: a heavy piece moving fast crushes light debris near it, even
+	# when hitting a light body barely slows it (a hard landing on a light piece
+	# does not drop its own speed enough for the impact check).
+	if speed >= CRUSH_LIGHT_SPEED and float(body.mass) >= CRUSH_LIGHT_MASS:
+		_crush_light(body, speed)
 	if speed > MAX_FALL_SPEED:
 		body.linear_velocity = body.linear_velocity * (MAX_FALL_SPEED / speed)
 		speed = MAX_FALL_SPEED
@@ -1849,7 +1917,13 @@ func _split_body(body: RigidBody3D, speed: float) -> void:
 		"count": cells.size(),
 		"center": body.get_meta("group_center", body.global_position),
 	}
+	# Piece 18: brick and glass break into more, smaller pieces; concrete drops
+	# bigger slabs. Metal keeps its long torn strips.
 	var parts := clampi(int(ceil(float(cells.size()) / 6.0)), 2, 6)
+	if mat == VoxelMaterials.BRICK or mat == VoxelMaterials.GLASS:
+		parts = clampi(int(ceil(float(cells.size()) / 4.0)), 2, 8)
+	elif mat == VoxelMaterials.CONCRETE:
+		parts = clampi(int(ceil(float(cells.size()) / 8.0)), 2, 5)
 	var pieces := ChunkGrouping.weak_split(group, parts)
 	if pieces.size() < 2:
 		return
@@ -1995,6 +2069,7 @@ func _impact(body: RigidBody3D, speed: float) -> void:
 			FXUtil.landing_fx(scene, pos, speed, body.mass, size_meta, mat, big)
 	_knock_cells(body, speed)
 	_knock_props(body, speed)
+	_crush_light(body, speed)
 	_worst_impact_usec = maxi(_worst_impact_usec, Time.get_ticks_usec() - impact_start)
 
 
@@ -2029,10 +2104,53 @@ func _knock_props(body: RigidBody3D, speed: float) -> void:
 			push_dir = Vector3.RIGHT
 		push_dir = push_dir.normalized()
 		var hit_point := prop.global_position - push_dir * 0.12
+		# Piece 18: a heavy landing flattens the prop it hits: a car or a fence
+		# under a falling slab crumples instead of only sliding away.
+		if momentum >= FLATTEN_MOMENTUM and _flatten_frame_n < FLATTEN_BUDGET and prop.kind in FLATTEN_KINDS:
+			var flat_strength := clampf(0.45 + momentum / 20000.0, 0.45, 1.4)
+			var top := Vector3(pos.x, prop.global_position.y, pos.z)
+			_flatten_frame_n += 1
+			if prop.flatten(top, flat_strength):
+				_flattens += 1
 		prop.prop_hit(hit_point, push_dir, strength)
 		_prop_hits += 1
 		if _prop_hits >= PROP_KNOCK_BUDGET:
 			break
+
+
+## Piece 18: a heavy piece landing crushes light debris near it. Light bodies
+## get a hard downward and outward kick and count as crushed, so weight on the
+## pile reads in the physics and in the gate numbers.
+func _crush_light(body: RigidBody3D, speed: float) -> void:
+	if speed < CRUSH_LIGHT_SPEED or _crush_frame_n >= CRUSH_LIGHT_BUDGET:
+		return
+	var bmass := float(body.mass)
+	if bmass < CRUSH_LIGHT_MASS:
+		return
+	var pos := body.global_position
+	var size: Vector3 = body.get_meta("size", Vector3.ONE * CELL)
+	var radius := clampf(maxf(size.x, maxf(size.y, size.z)) * 0.5 + 0.8, 1.2, 2.8)
+	for other in _active:
+		if _crush_frame_n >= CRUSH_LIGHT_BUDGET:
+			break
+		if other == body or not is_instance_valid(other) or not bool(other.get_meta("active", false)):
+			continue
+		if bool(other.get_meta("settled", false)):
+			continue
+		if float(other.mass) * 3.0 > bmass:
+			continue
+		if other.global_position.distance_to(pos) > radius:
+			continue
+		var dir := other.global_position - pos
+		dir.y = 0.0
+		if dir.length_squared() < 0.0001:
+			dir = Vector3.RIGHT
+		dir = dir.normalized()
+		other.sleeping = false
+		other.apply_central_impulse((dir * 1.2 + Vector3.DOWN * 1.0) * other.mass * clampf(speed * 0.35, 1.0, 4.0))
+		other.apply_torque_impulse(Vector3(dir.z, 0.0, -dir.x) * other.mass * 0.8)
+		_crush_frame_n += 1
+		_light_crushed += 1
 
 
 ## A heavy landing pushes the cells around it loose and shoves nearby pieces.
@@ -2048,7 +2166,17 @@ func _knock_cells(body: RigidBody3D, speed: float) -> void:
 	var mat := int(body.get_meta("material", VoxelMaterials.CONCRETE))
 	var size: Vector3 = body.get_meta("size", Vector3.ONE * CELL)
 	var from := body.global_position
-	var radius := clampf(0.16 + pow(momentum, 0.34) * 0.012, 0.16, 0.90)
+	# Piece 18: each material bites its own hole. Brick and wood crumble wider,
+	# glass cracks wider, metal stays tight and does not crumble.
+	var radius_mult := 1.0
+	match mat:
+		VoxelMaterials.BRICK, VoxelMaterials.WOOD:
+			radius_mult = 1.18
+		VoxelMaterials.GLASS, VoxelMaterials.ASPHALT:
+			radius_mult = 1.10
+		VoxelMaterials.METAL:
+			radius_mult = 0.72
+	var radius := clampf(0.16 + pow(momentum, 0.34) * 0.012, 0.16, 0.90) * radius_mult
 	# Piece 12: a heavy piece that slams sideways into a standing wall breaks
 	# that wall too (secondary break). Only a piece whose last check moved
 	# into the wall counts, so a slab sliding down beside a wall does not
@@ -2117,7 +2245,15 @@ func _update_silence(now: int) -> void:
 
 
 func _settle(body: RigidBody3D) -> bool:
+	# Piece 18 closeout: a loose gas barrel must never settle into the heap.
+	# When it came to rest at fuse 2.00 the fuse check (fuse < 2.0) did not fire
+	# yet, the barrel froze and merged, and _release cleared its barrel meta,
+	# so the barrel vanished without exploding.
+	if body.has_meta("barrel"):
+		_explode_barrel(body)
+		return true
 	if body.global_position.y < LOST_BELOW_Y:
+		_stuck_reasons[0] += 1
 		_stuck_released += 1
 		_release(body)
 		return true
@@ -2142,6 +2278,7 @@ func _settle(body: RigidBody3D) -> bool:
 	# cutoff only looked at the body origin, which sat above 0.7 for a shallow
 	# slab even when its lowest cell was under the road.
 	if landed and (body.global_position.y < LOST_BELOW_Y or body.global_position.y + lowest < GROUND_REST_MIN):
+		_stuck_reasons[1] += 1
 		_stuck_released += 1
 		_release(body)
 		return true
@@ -2161,15 +2298,14 @@ func _settle(body: RigidBody3D) -> bool:
 			body.set_meta("still", 0.0)
 			return false
 		if body.global_position.y < LOST_BELOW_Y or body.global_position.y + lowest < GROUND_REST_MIN:
+			_stuck_reasons[2] += 1
 			_stuck_released += 1
 			_release(body)
 			return true
-		if body.global_position.y > 2.2:
-			# Still wedged high in a wall with no static floor under it after
-			# the wait: let it go instead of freezing a shelf in mid air.
-			_stuck_released += 1
-			_release(body)
-			return true
+		# Piece 18 closeout: no delete for a piece wedged high. A still piece with
+		# no floor ray close below it either rests on loose bodies that have not
+		# settled yet or is pinned between pieces; freezing it here (and merging
+		# it into the heap) keeps the rubble instead of making pieces vanish.
 		if body.sleeping:
 			_sleep_probe_settles += 1
 		else:
@@ -2228,7 +2364,11 @@ func _support_height(space: PhysicsDirectSpaceState3D, body: RigidBody3D, b: Bas
 		# piece never freezes on a sagging panel or snaps down through a slab.
 		var collider = hit.get("collider")
 		if collider is RigidBody3D and not bool((collider as RigidBody3D).get_meta("settled", false)):
-			continue
+			# Piece 18: a nearly still live body is a floor too, so a pile settles
+			# from the top down instead of top pieces waiting in the wedged path.
+			var cb := collider as RigidBody3D
+			if not cb.freeze and (cb.linear_velocity.length() > SETTLE_SPEED * 1.5 or cb.angular_velocity.length() > SETTLE_SPIN * 1.5):
+				continue
 		var y := float((hit["position"] as Vector3).y)
 		if y > best:
 			best = y
@@ -2561,6 +2701,13 @@ func spawn_gas_barrel(pos: Vector3, impulse: Vector3) -> void:
 	body.set_meta("group_center", pos)
 	body.set_meta("material", VoxelMaterials.METAL)
 	body.set_meta("tick", int(_sim_ms))
+	# Piece 18 closeout: the barrel body comes from the shared pool, so its size,
+	# cell list and birth time must be set here. A stale "size" from the last
+	# piece it carried made the crater check drop the barrel (it vanished
+	# without exploding) after a reset.
+	body.set_meta("size", Vector3(0.56, 0.9, 0.56))
+	body.set_meta("cells", [])
+	body.set_meta("born_ms", int(_sim_ms))
 	_activate(body)
 	body.set_meta("barrel", true)
 	body.set_meta("fuse", 2.4)
@@ -2822,6 +2969,7 @@ func reset_all() -> void:
 	_wedge_settles = 0
 	_fell_released = 0
 	_stuck_released = 0
+	_stuck_reasons = [0, 0, 0, 0]
 	_peak_speed_seen = 0.0
 	_pulled_total = 0
 	_pulled_ids.clear()
@@ -2838,6 +2986,10 @@ func reset_all() -> void:
 	_sag_max_tilt = 0.0
 	_crush_hits = 0
 	_secondary_crush = 0
+	_light_crushed = 0
+	_flattens = 0
+	_tip_drops = 0
+	_tip_max_angle = 0.0
 	_retired_total = 0
 	_deburden_merges = 0
 	_lean_progress_rad = 0.0
@@ -2909,6 +3061,10 @@ func physics_stats() -> Dictionary:
 	return {
 		"crush_hits": _crush_hits,
 		"secondary_crush": _secondary_crush,
+		"light_crushed": _light_crushed,
+		"flattens": _flattens,
+		"tip_drops": _tip_drops,
+		"tip_max_angle": _tip_max_angle,
 		"retired": _retired_total,
 		"deburden_merges": _deburden_merges,
 		"lean_progress_rad": _lean_progress_rad,
@@ -2998,6 +3154,10 @@ func wedge_settled_count() -> int:
 
 func stuck_released_count() -> int:
 	return _stuck_released
+
+
+func stuck_reasons() -> Array:
+	return _stuck_reasons.duplicate()
 
 
 func peak_speed_seen() -> float:

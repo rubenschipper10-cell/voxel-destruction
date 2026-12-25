@@ -303,8 +303,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.17.0" or Updater.compare_versions("0.17.0", running) != 0:
-		push_error("smoke: running version is not 0.17.0 (%s)" % running)
+	if running != "0.18.0" or Updater.compare_versions("0.18.0", running) != 0:
+		push_error("smoke: running version is not 0.18.0 (%s)" % running)
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")

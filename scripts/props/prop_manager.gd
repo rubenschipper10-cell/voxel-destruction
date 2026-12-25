@@ -22,6 +22,7 @@ var _last_push_fx_ms := 0
 ## Piece 13: prop reaction counters for the reaction gate.
 var _folded_count := 0
 var _scattered_count := 0
+var _flattened_count := 0
 
 ## Piece 19: ordered, capped chain reactions. Every chain target gets a short
 ## fuse (40-120 ms per step, sorted by distance) and a wall blocks the chain.
@@ -122,9 +123,14 @@ func prop_scattered(_prop: Node) -> void:
 	_scattered_count += 1
 
 
+## Piece 18: a heavy debris piece flattened this prop.
+func prop_flattened(_prop: Node) -> void:
+	_flattened_count += 1
+
+
 ## Piece 13: prop reaction report for the reaction gate.
 func reaction_stats() -> Dictionary:
-	return {"folded": _folded_count, "scattered": _scattered_count, "fuel_destroyed": _fuel_destroyed, "moved": _moved}
+	return {"folded": _folded_count, "scattered": _scattered_count, "flattened": _flattened_count, "fuel_destroyed": _fuel_destroyed, "moved": _moved}
 
 
 func count_of(kind: String) -> int:
@@ -293,6 +299,7 @@ func reset_all() -> void:
 	_moved = 0
 	_folded_count = 0
 	_scattered_count = 0
+	_flattened_count = 0
 	_last_push_fx_ms = 0
 	_chain_events.clear()
 	_chain_failures.clear()

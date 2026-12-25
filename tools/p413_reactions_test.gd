@@ -443,7 +443,11 @@ func _scenario_fire() -> void:
 			var k := key as Vector3i
 			if k.x >= 61 and k.x <= 67 and k.z == 24:
 				peak_y = maxi(peak_y, k.y)
-		if peak_y >= 6 and weak0 > 0 and weakened0 > 0:
+		# Piece 18 closeout: the old stop at the first weak break measured only
+		# 2 breaks because the wall fell before more burnt wood had burned out.
+		# Wait for a real sample of weak breaks so the gate can tell weak
+		# weakening from strong.
+		if peak_y >= 6 and weak0 >= 6 and weakened0 > 0:
 			break
 	var fstats: Dictionary = _fire.call("reaction_stats") if _fire.has_method("reaction_stats") else {}
 	var wstats: Dictionary = _world.call("reaction_stats") if _world.has_method("reaction_stats") else {}
@@ -458,7 +462,7 @@ func _scenario_fire() -> void:
 	_check(peak_y >= 5, "fire did not climb the wall past y=%d" % peak_y)
 	_check(draft > 0, "no fire draft events were seen around the open wall")
 	_check(weakened > 0, "fire did not weaken any burnt wood cells")
-	_check(weak > 0, "no weakened burnt wood cell broke sooner than a sound one")
+	_check(weak >= 6, "only %d weakened burnt wood cells broke sooner than a sound one (need >=6)" % weak)
 
 
 # --- 6. rubble from rubble down to a limit ------------------------------------

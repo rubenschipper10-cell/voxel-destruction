@@ -27,14 +27,14 @@ const KINDS := {
 		"hold_mul": 1.0, "rubble_depth": 2, "fire_draft": 0.0, "fire_break": 1.0,
 	},
 	"framed_concrete": {
-		"strength": 1.25, "depth": 4, "branch": 1, "grow_s": 0.24, "break_wave": 3,
+		"strength": 1.35, "depth": 4, "branch": 1, "grow_s": 0.24, "break_wave": 3,
 		"spread_m": 3.2, "throw": 0.85, "fail": "tight_cracks_drop_slabs", "shard": "slab",
-		"hold_mul": 1.15, "rubble_depth": 2, "fire_draft": 0.0, "fire_break": 1.0,
+		"hold_mul": 1.25, "rubble_depth": 2, "fire_draft": 0.0, "fire_break": 1.0,
 	},
 	"brick": {
-		"strength": 0.9, "depth": 5, "branch": 3, "grow_s": 0.375, "break_wave": 4,
+		"strength": 0.85, "depth": 5, "branch": 3, "grow_s": 0.375, "break_wave": 4,
 		"spread_m": 8.0, "throw": 1.15, "fail": "crumbles_in_chunks", "shard": "brick",
-		"hold_mul": 1.08, "rubble_depth": 2, "fire_draft": 0.05, "fire_break": 0.92,
+		"hold_mul": 0.92, "rubble_depth": 2, "fire_draft": 0.05, "fire_break": 0.92,
 	},
 	"wood": {
 		"strength": 1.1, "depth": 6, "branch": 2, "grow_s": 0.48, "break_wave": 5,
@@ -49,12 +49,12 @@ const KINDS := {
 	"metal": {
 		"strength": 0.55, "depth": 3, "branch": 1, "grow_s": 0.42, "break_wave": 99,
 		"spread_m": 3.4, "throw": 0.75, "fail": "bends_then_tears", "shard": "strip",
-		"hold_mul": 1.15, "rubble_depth": 1, "fire_draft": 0.0, "fire_break": 1.0,
+		"hold_mul": 1.20, "rubble_depth": 1, "fire_draft": 0.0, "fire_break": 1.0,
 	},
 	"plaster": {
 		"strength": 0.85, "depth": 2, "branch": 4, "grow_s": 0.18, "break_wave": 2,
 		"spread_m": 1.3, "throw": 1.25, "fail": "flakes_and_dusts", "shard": "flake",
-		"hold_mul": 0.75, "rubble_depth": 1, "fire_draft": 0.06, "fire_break": 0.84,
+		"hold_mul": 0.68, "rubble_depth": 1, "fire_draft": 0.06, "fire_break": 0.84,
 	},
 	"tile": {
 		"strength": 1.05, "depth": 3, "branch": 4, "grow_s": 0.20, "break_wave": 2,

@@ -77,6 +77,8 @@ var _last_light_e := 0.0
 var _last_light_pos := Vector3.ZERO
 var _afterglow_t := 0.0
 var _afterglow_e := 0.0
+## Piece 18: heat strain pulse timer, so fire weakens structure around it.
+var _heat_t := 0.0
 ## Piece 13: fire-follows-damage counters for the reaction gate.
 var _draft_events := 0
 var _weak_breaks := 0
@@ -269,6 +271,7 @@ func reset() -> void:
 	_crumble_cd = 0.0
 	_ash_cd = 0.0
 	_chain_probe_t = 0.2
+	_heat_t = 0.0
 	_draft_events = 0
 	_weak_breaks = 0
 	_hole_climbs = 0
@@ -491,6 +494,21 @@ func _process(delta: float) -> void:
 		if t >= break_t:
 			_break_cell(key, mat, rule, int(state.get("gen", 0)))
 			_burning.erase(key)
+	# Piece 18: burned cells send a slow heat pulse into the structure around
+	# them. Concrete, brick and wood floors near a fire take load, so a
+	# burning floor sags and drops sooner.
+	_heat_t = maxf(0.0, _heat_t - delta)
+	if _heat_t <= 0.0 and not _burning.is_empty():
+		_heat_t = 0.35
+		var pulsed := 0
+		for hkey in _burning.keys():
+			var hstate: Dictionary = _burning[hkey]
+			if int(hstate.get("stage", 0)) < 2:
+				continue
+			_world.call("add_heat_strain", _cell_fx_pos(hkey, 0.0), 1.6, 0.30)
+			pulsed += 1
+			if pulsed >= 6:
+				break
 	_update_area_light(delta)
 	_update_burning_fx(delta)
 	if _burning.is_empty() and _pending.is_empty():
@@ -806,6 +824,8 @@ func _char(key: Vector3i, stage: int) -> void:
 	_world.char_cell(key.x, key.y, key.z, stage)
 	# Piece 13: black char (stage 2) makes wood weaker, so it breaks sooner
 	# under its own fire and under load. Stage 1 only browns it, so a fire still
-	# has the same time to spread through a room as before.
+	# has the same time to spread through a room as before. (Piece 18 closeout
+	# tried weakening at stage 1 too: a seeded house fire dropped its ground
+	# floor before it could climb, so stage 1 stays a look-only stage.)
 	if stage >= 2:
 		_world.call("weaken_cell", key.x, key.y, key.z, 1)

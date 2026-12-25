@@ -58,6 +58,15 @@ var _framed_at := {}
 var _staged_calls := 0
 var _edge_groups := 0
 var _core_groups := 0
+## Piece 18 (0.18.0): pancake chain. Follow-up parts above a released floor
+## wait a short time, so the lower floor falls first and the floor above drops
+## onto it instead of the whole building leaving in one frame.
+var _later: Array[Dictionary] = []
+var _clock := 0.0
+var _pancake_waves := 0
+## Nearby blast stress: one stress call per coarse spot per 0.4 s.
+var _stress_at := {}
+var _stress_calls := 0
 
 
 func _ready() -> void:
@@ -112,6 +121,10 @@ func _staged_step() -> void:
 	if count <= 0:
 		FrameProfiler.leave()
 		return
+	# Piece 18: every slice that really fell is one pancake wave, so a framed
+	# building cut at its core reads floor by floor in the collapse gate.
+	_pancake_waves += 1
+	_total_fallen += count
 	# Use the front that really fell, not the full requested slice: the dust
 	# starts where cells actually broke loose on this slice.
 	var front: AABB = result["box"]
@@ -148,6 +161,19 @@ func _on_region_destroyed(box: AABB) -> void:
 		return
 	FrameProfiler.enter("collapse")
 	var hole := box.get_center()
+	# Piece 18: a blast beside a building weakens it even when it does not
+	# touch it. One call per coarse spot per 0.4 s keeps a crack chain from
+	# adding the load over and over.
+	if world != null:
+		var coarse := Vector3i(int(round(hole.x * 0.5)), int(round(hole.y * 0.5)), int(round(hole.z * 0.5)))
+		var now_stress := Time.get_ticks_msec()
+		if now_stress - int(_stress_at.get(coarse, -100000)) >= 400:
+			_stress_at[coarse] = now_stress
+			var span := maxf(box.size.x, maxf(box.size.y, box.size.z))
+			var stress_r := clampf(span * 0.7 + 1.2, 1.8, 6.0)
+			var stress_power := clampf(0.65 + span * 0.07, 0.65, 1.6)
+			if world.add_blast_stress(hole, stress_r, stress_power) > 0:
+				_stress_calls += 1
 	# Piece 38: a low cut in a framed building starts a full-footprint support
 	# pass. The fall itself still comes from the support map, not an animation.
 	if world != null and not world.framed_zones.is_empty():
@@ -231,7 +257,23 @@ func _lean_dir(box: AABB, hole: Vector3) -> Vector3:
 
 func _process(delta: float) -> void:
 	FrameProfiler.enter("collapse_tick")
+	_clock += delta
 	_dust_cooldown = maxf(0.0, _dust_cooldown - delta)
+	# Release the next pancake wave when its short wait is over.
+	if not _later.is_empty():
+		var due: Array[Dictionary] = []
+		var rest: Array[Dictionary] = []
+		for item in _later:
+			if float(item["at"]) <= _clock:
+				due.append(item)
+			else:
+				rest.append(item)
+		if not due.is_empty():
+			_later = rest
+			for item in due:
+				if _queue.size() < QUEUE_LIMIT:
+					_queue.push_front(item["item"])
+					_pancake_waves += 1
 	# One staged slice gets the frame, with a short gap between slices so the
 	# pieces land in groups instead of one big physics step. The region queue
 	# waits until the wide support pass is done, so the two cannot add up.
@@ -315,9 +357,19 @@ func _release(item: Dictionary) -> void:
 	for part in _split(next):
 		if added >= 6:
 			break
-		if _queue.size() < QUEUE_LIMIT:
+		if _queue.size() >= QUEUE_LIMIT:
+			break
+		var pcenter := part.get_center()
+		var dy := pcenter.y - center.y
+		# Piece 18: a piece above the floor that just gave way waits a short
+		# beat, so the building comes down floor by floor (pancake) and the
+		# upper floor lands on the lower one. Side and lower parts fall at once.
+		if dy > 0.3 and count >= 6:
+			var wait := clampf(0.10 + dy * 0.07, 0.10, 0.34)
+			_later.append({"at": _clock + wait, "item": _item(part, center)})
+		else:
 			_queue.push_front(_item(part, center))
-			added += 1
+		added += 1
 	FrameProfiler.leave()
 
 
@@ -417,12 +469,17 @@ func _grow(box: AABB, margin: float) -> AABB:
 
 ## Piece 13: staged give-way report for the reaction gate.
 func reaction_stats() -> Dictionary:
-	return {"staged_calls": _staged_calls, "edge_groups": _edge_groups, "core_groups": _core_groups}
+	return {"staged_calls": _staged_calls, "edge_groups": _edge_groups, "core_groups": _core_groups,
+		"pancake_waves": _pancake_waves, "stream_stress_calls": _stress_calls, "later": _later.size()}
 
 
 func clear() -> void:
 	_queue.clear()
 	_staged.clear()
+	_later.clear()
+	_stress_at.clear()
+	_pancake_waves = 0
+	_stress_calls = 0
 	_defer = false
 	_dust_cooldown = 0.0
 	_releases = 0

@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.17.0
+# Voxel Destruction — v0.18.0
 
 A first-person voxel city that you can take apart. The city is four blocks on
 128 m by 128 m, with a grid of streets. The city, the props and most sounds are
@@ -19,6 +19,52 @@ Windows may show "Windows protected your PC". Click **More info**, then
 **Run anyway**. The exe has no signature.
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
+
+## New in v0.18.0
+
+- **Whole-building collapse.** A building cut at its base now comes down as a
+  building, floor by floor. Top floors sag, then drop, and the floor above drops
+  onto the one below (pancake) instead of every piece leaving in one frame.
+  Framed buildings fall in staged waves, and the collapse support frame and
+  body count stay in their old limits.
+- **Tipping and folding.** Tall thin walls and columns now lean far past the old
+  small angle, pivot at the base, tip over and fall flat. A tall piece keeps
+  turning after it lets go and hits what it lands on.
+- **Stress from nearby hits.** A big blast puts load on the solid cells around
+  it even when it does not touch them. Brick, wood and glass take more than
+  concrete; framed concrete and metal take little. A later hit drops more than
+  the hole it makes. Fire heat does the same at a slow rate, so a burning floor
+  sags and drops sooner.
+- **Debris feel.** A heavy piece landing crushes light rubble near it. A heavy
+  slab that lands on a car, fence or other street prop flattens it. Small chips
+  slide and roll less than big slabs, and a pile settles sooner with weight on
+  top and no sinking.
+- **Deeper material reactions.** Each material reads differently under the same
+  hit and in a collapse. Brick and glass break into more, smaller pieces;
+  concrete drops bigger slabs; framed concrete holds longest; wood burns and
+  splits; glass shatters; metal dents, bends, tears and bites a smaller hole.
+  Falling pieces break more lower walls on the way down, and collapse dust and
+  rubble spread wider.
+- **Stronger fire weakening.** Black char cracks wood so burnt wood breaks
+  sooner, and the fire heat pulse loads the standing walls and floors around a
+  fire. In the reaction gate fire now weakens 56-87 distinct cells (5 before)
+  and 6 of 6 burnt wood cells count as weak breaks (2 before). Brown char
+  stays a look-only stage: weakening it too dropped a seeded house fire before
+  it could climb.
+- **Pile holds when a whole building falls at once.** The heap collision caps
+  rise from 5,000 cells / 420 boxes to 16,000 / 1,600, and a piece pinned high
+  in a pile is frozen and merged where it lies instead of being deleted. A
+  full house cut at once now empties its queue by 8-10 s and is fully still
+  by 11-13 s with 1,170-1,274 heap boxes (before: 400 groups stuck in the
+  queue, 100+ bodies moving past 8 s, about 360 of 1,340 pieces dropped). A
+  resting loose gas barrel now always explodes and never merges into the heap.
+  A settled slab bridging two piers keeps 2.5 m of headroom, so the player
+  capsule passes under it.
+- **New gate.** `tools/p418_collapse_test.gd` checks the collapse chain, blast
+  stress, tip-over, heavy-on-light crush, prop flatten, fire strain, the
+  duck-under bridge and the full-house pile next to the player. The fire case
+  in `tools/p413_reactions_test.gd` now waits for at least 6 weak breaks. Run
+  all gates with `tools/p418_gates.sh`.
 
 ## New in v0.17.0
 
@@ -6840,3 +6886,146 @@ real rendered look shots and the headless gates on this tree.
 - **Host noise.** Two llvmpipe captures plus the gate run competed for the four
   shared cores; timing gates flaked and were retried once after the captures
   finished.
+
+## Piece 18 closeout: fire weakening, full-building pile and duck-under
+
+This is the closeout pass for 0.18.0. Piece 1 added the staged collapse,
+blast stress, tip-over, crush, flatten and fire heat. This pass fixes what
+the Piece 1 gate showed as weak and checks the full-building fall.
+
+### What changed
+
+- **Fire weakening.** `scripts/world/voxel_world.gd` now counts each cell
+  weakened by fire once (`_fire_weakened_seen`): a cell strained by the heat
+  pulse or marked cracked by wood char adds 1, not 1 per pulse. Black char
+  still cracks wood (stage 2 only). Trying stage-1 brown char as a weakening
+  stage as well was reverted: it dropped the ground floor of the fire gate's
+  house before the fire climbed (1 floor, 54 of 427 wood lost instead of 3
+  floors and 4-5 rooms).
+- **Fire gate sample.** `tools/p413_reactions_test.gd` used to stop at the
+  first weak break and so measured only the 2 cells that had burnt out at
+  2.5 s. It now waits for `weak_breaks >= 6` (7 s cap) and requires 6.
+- **Whole-building pile.** `scripts/debris/debris_manager.gd`:
+  `HEAP_CELL_CAP` 5000 -> 16000, `HEAP_SHAPES_MAX` 420 -> 1600. A piece still
+  for the wedge wait with no floor ray close below it is frozen and merged
+  in place instead of deleted when it is above 2.2 m; the delete branch is
+  gone. `spawn_gas_barrel` sets its own `size`, `cells` and `born_ms` meta
+  (it used to inherit a stale size from the pooled body), and `_settle`
+  explodes a loose barrel rather than merging it (a barrel resting at fuse
+  2.00 used to freeze, merge and lose its barrel meta, so it vanished).
+- **New gate lines.** `tools/p418_collapse_test.gd`: `DUCK` builds two
+  1 x 2.5 x 0.5 m piers with a 4 x 1 x 0.5 m slab on the road, lets them
+  settle into the heap, and checks 1.9 m or more headroom, a solid roof above
+  the gap and a clear player capsule at two spots under it. `PILE` stands the
+  player 2.4 m in front of the house, cuts the house base, and checks the
+  player stays on the road, the capsule is clear, a clear standing spot
+  exists within 4 m, the queue is empty and the pile is still.
+
+### Numbers (before -> after)
+
+Fire (`p413_reactions_test` FIRE case):
+
+| reading | baseline | Piece 1 after | closeout |
+|---|---|---|---|
+| weakened cells | 5 | 4 (old stop) / 9 (fire-only) | 50-87 distinct (gate 56) |
+| weak breaks | 2 | 2 (old stop) / 4 (fire-only) | 6 of 6 burnt cells |
+| burned cells | 2 | 2-4 | 6 |
+| draft events | 26 | 26-41 | 57-101 |
+| hole climbs | 6 | 5-8 | 7-14 |
+| peak fire height | y=6 | y=6 | y=7-8 |
+| elapsed (stop rule) | 2.5 s | 3.2-3.6 s | 3.5-5.3 s |
+
+A full house cut at once, next to the player (first full-house runs in this
+piece before the fix, then after):
+
+| reading | before caps fix | after |
+|---|---|---|
+| heap collision boxes | 420 (capped at 3 s) | 1,170-1,274 |
+| merged heap pieces | 745 at 6 s, 842 at 8 s | 1,016-1,274 |
+| pending groups at 6 s | 419 (stuck) | 175-284, empty by 8-10 s |
+| live bodies at 6 / 8 s | 160 / 156 | 160 / 160, 0-2 by 11-13 s |
+| moving bodies at 6 / 8 s | 105 / 128 | 16-35 / 20-30, 0 by 11-13 s |
+| pieces dropped instead of settled | 366 (142 fell, 224 wedged high) | 15-171 (mostly crater falls; 0-2 wedged high in the probe) |
+| player next to the house | - | y = 1.0-1.52, pushed 0.2-0.4 m, capsule clear, clear spot within 1 m |
+
+The first after-runs still deleted about 200 high pieces (reason 3 in the
+wedge counter: no static floor ray under a piece resting on loose bodies).
+Removing that delete and merging the piece where it lies cut the wedged
+deletes to 0-2 and let the pile finish settling. The remaining recycled
+pieces fall into road craters opened by heavy landings (`fell`).
+
+Duck-under (`P418_DUCK`): heap boxes 3, headroom 2.51 m, roof true, capsule
+clear at both spots under the slab, 0 moving, 0 live.
+
+### Gates, smoke, stress and first shot
+
+Full list via `tools/p418_gates.sh` (`build/p418_logs/closeout/`,
+`p418_gates.status`): 39 of 43 entries exit 0 on the first pass. First-pass
+failures:
+
+- `smoke_3`, `bug_test`, `play_session`: gas barrels did not explode. This
+  was a real bug, not host noise: a loose barrel resting at fuse 2.00 froze
+  and merged into the heap, and `_release` cleared its barrel meta. Fixed in
+  `_settle` (and the stale pooled `size` meta set in `spawn_gas_barrel`).
+- `collapse_chain`: `PILE` wanted a clear spot 1 m and 2 m straight back; on
+  that run rubble reached 2 m out. The check now asks for some clear standing
+  spot 1-4 m away in any direction, since a player must not be boxed in, but
+  rubble landing a few metres out is expected.
+
+After the fixes, all four failed gates were retried once and pass:
+`build/p418_logs/retry2/retry2_p31_bug_test.log` (`BUGTEST_RESULT: OK`),
+`retry2_play_session_test.log` (`PLAY_SESSION_RESULT: OK`),
+`retry2_p418_collapse_test.log` (`P418_SUMMARY fails=0`), and
+`retry2_smoke_test.log` (`SMOKE_RESULT: OK`, the third clean smoke pass with
+`smoke_1` and `smoke_2` from the first pass). `first_shot` passed in the gate
+run (`FIRST_SHOT_DONE`), `stress` and `stress_gate` passed, and `reactions`
+passed in the gate run (`RX_FIRE peak_y=7 draft=58 weak_breaks=6 ... weakened=56
+burned=6`). No gate needed a host-noise retry for timing.
+
+Physics gate (`build/p418_logs/closeout/p418_gate_physics_gate.log`):
+house cut share 88.4% (limit 75% or more), house worst support 4.74 ms,
+house worst physics step 10.60 ms, house worst wall 34.08 ms; office worst
+support 1.26 ms, physics 4.02 ms, wall 11.85 ms; apartment storm worst wall
+11.24 ms, peak live 122, ends with 0 live, 0 resting, 0 awake. The Piece 1
+baseline numbers (house share 88.5%, support 7.76 ms, physics 59.79 ms, wall
+82.45 ms; office 18.43 / 283.53 / 291.33 ms) were measured on a noisier host;
+treat these as same machine, different run. House cut share stays at about
+88% (87.6-88.4%), well above the 75% limit.
+
+`p418_collapse_test` in the retry: CHAIN share 87.6%, waves 33, peak live
+160, worst support 5.88 ms; STRESS control 30 vs stressed 31 cells; BLAST
+real stress cells 1184, max strain 1.21; TIP max tilt 1.757 rad, end 1.571,
+shift 11.63, dropped; CRUSH heavy 552 kg vs light 36 kg; FLAT 2 planks;
+FIRE heat strain 15 cells, max 0.30.
+
+### Windows 0.18.0 build (rebuilt, not published)
+
+- `build/windows/VoxelDestruction.exe`: `105,165,576` bytes, sha256
+  `dc34e109662a6652f744adb2d59283f76fdfe11a01f1b2da3084db1da1f5f712`.
+- `build/voxel-destruction-v0.18.0-win.zip`: `37,977,856` bytes, sha256
+  `84075fb80be1836b227a64734b9c1393d100fd29fcebe70fb2eaa977142fc76b`, one
+  file `VoxelDestruction.exe`, `zipfile.testzip()` returns None (CRC OK,
+  CRC32 `0x05b4d531`, stored size `105,165,576`).
+- `version.json` and `build/version.json` (identical): `127` bytes, sha256
+  `3a9aab691ea96d55ce39ba88cb8930f754908df8395c4094535e9adc054de880`,
+  version `0.18.0`, file `VoxelDestruction.exe`, size `105,165,576`, zip
+  `voxel-destruction-v0.18.0-win.zip`.
+- Exe version string: `FileVersion 0.18.0` and `ProductVersion 0.18.0` in
+  the PE version resource. Exe starts with `MZ`.
+- Piece 1/0.17.0 exe was `105,156,440` bytes; the new exe is `9,136` bytes
+  larger.
+- Build command: `GODOT=/tmp/godot48/Godot_v4.8-stable_linux.x86_64 python3
+  tools/publish.py 0.18.0 --dry-run` without an `XDG_DATA_HOME` override (the
+  override hid the export templates). Log: `build/p418_build.log`.
+
+### Limits and what is left for Ruben
+
+- Headless and software-only: no GPU run, no Windows launch (the exe was
+  never started), no sound heard. Look in motion, the feel of the pile, the
+  fire look, real GPU frame rate and sound are not proven by this run.
+- Duck-under here means walking under a settled slab that bridges rubble
+  (2.5 m headroom, player capsule 1.8 m). There is no crouch key. If Ruben
+  meant another behaviour, say so and it can be checked next.
+- Whole-house settle takes 11-13 s of headless time with the 160-body cap and
+  the 16k-cell heap; bigger cuts still retire pieces above the heap cell cap.
+- No commit, push, tag, release or publish was done.
