@@ -41,6 +41,7 @@ var _slow_value: Label
 var _slow_label: Label
 var _fire_label: Label
 var _preset_option: OptionButton
+var _reflections_toggle: CheckButton
 var _window_option: OptionButton
 var _resolution_option: OptionButton
 var _update_line: Label
@@ -67,6 +68,8 @@ func set_destroyed(value: int) -> void:
 
 
 func set_paused(value: bool) -> void:
+	if _reflections_toggle != null:
+		_reflections_toggle.set_pressed_no_signal(GameSettings.reflections)
 	if _pause_root != null:
 		_pause_root.visible = value
 
@@ -376,6 +379,20 @@ func _build_graphics_panel(parent: Control) -> void:
 	title.position = Vector2(20.0, 12.0)
 	panel.add_child(title)
 
+	# Reflections switch: off removes screen-space reflections and sky
+	# reflected light (the Android port starts with it off).
+	_reflections_toggle = CheckButton.new()
+	_reflections_toggle.name = "ReflectionsToggle"
+	_reflections_toggle.text = "Reflections"
+	_reflections_toggle.tooltip_text = "Screen-space reflections and sky light on wet road, glass and metal. Off saves GPU time."
+	_reflections_toggle.position = Vector2(430.0, 6.0)
+	_reflections_toggle.size = Vector2(174.0, 34.0)
+	_reflections_toggle.add_theme_font_size_override("font_size", 15)
+	_reflections_toggle.focus_mode = Control.FOCUS_NONE
+	_reflections_toggle.button_pressed = GameSettings.reflections
+	_reflections_toggle.toggled.connect(_on_reflections_toggled)
+	panel.add_child(_reflections_toggle)
+
 	_preset_option = _make_option(panel, "Preset", 40.0, GameSettings.PRESET_NAMES, GameSettings.preset)
 	_preset_option.item_selected.connect(_on_preset_selected)
 
@@ -651,6 +668,10 @@ func _make_option(parent: Control, title: String, y: float, items: Array, select
 
 func _on_preset_selected(index: int) -> void:
 	GameSettings.set_preset(index, get_tree())
+
+
+func _on_reflections_toggled(on: bool) -> void:
+	GameSettings.set_reflections(on, get_tree())
 
 
 func _on_shake_changed(value: float) -> void:

@@ -38,7 +38,10 @@ func apply_preset(index: int) -> void:
 	_env.sdfgi_normal_bias = 1.1
 	_env.sdfgi_probe_bias = 1.1
 
-	_env.ssr_enabled = p >= 2
+	# Reflections option: off removes screen-space reflections and the sky
+	# reflected light (the mirror sheen on wet road, glass and metal).
+	_env.ssr_enabled = p >= 2 and GameSettings.reflections
+	_env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY if GameSettings.reflections else Environment.REFLECTION_SOURCE_DISABLED
 	_env.ssr_max_steps = 32 if p == 2 else 64
 	_env.ssr_fade_in = 0.15
 	_env.ssr_fade_out = 2.0

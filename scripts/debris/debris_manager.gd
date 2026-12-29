@@ -73,6 +73,10 @@ const GROUP_BUDGET_USEC := 1800
 const STILL_AGE_SECONDS := 10.0
 const LOOK_BUDGET_USEC := 220
 const CHAR_BURN_TIME := 1.2
+## Piece 19: a burning loose piece that has come to rest sets fire to what it
+## lies on. It tries once, at this speed or slower, half way through its burn.
+const BURN_SPREAD_SPEED := 1.25
+const BURN_SPREAD_RADIUS := 0.9
 const CHECK_SLICE_MIN := 16
 const CHECK_SLICE_MAX := 72
 
@@ -110,11 +114,19 @@ const METAL_DENTS_BEFORE_TEAR := 1
 const SETTLE_SPEED := 0.85
 const SETTLE_SPIN := 2.6
 const SETTLE_TIME := 0.12
+## Piece 19: small chips (four cells or less) roll and spin on a pile without
+## moving it, so they settle at a higher speed and spin. The pile tail ends
+## sooner instead of one chip creeping on the heap for seconds.
+const SETTLE_SMALL_CELLS := 4
+const SETTLE_SMALL_SPEED := 1.4
+const SETTLE_SMALL_SPIN := 4.5
 ## After this many quiet support misses (0.32 s) a wedged body stays put even
 ## if the engine keeps it awake. Sleeping bodies settle in place at once.
-## Piece 18: a wedged body still for 8 quiet support misses (about 0.13 s of
-## checks) is held where it lies, so a pile with weight on top settles sooner.
-const SETTLE_WEDGE_MISSES := 8
+## Piece 18: a wedged body still for a few quiet support misses is held where
+## it lies, so a pile with weight on top settles sooner. Piece 19: 8 misses
+## was about 1 s of missed floor rays on the pile tail; 4 misses still needs
+## 0.5 s of stillness before the body is held, and the pile tail ends sooner.
+const SETTLE_WEDGE_MISSES := 4
 const MERGE_MAX_CELLS := 16
 ## A piece that leaves the world through a crater or a missed contact falls
 ## forever otherwise. It is recycled at this height.
@@ -321,6 +333,13 @@ var _worst_impact_usec := 0
 var _worst_split_usec := 0
 var _slow_prints := 0
 var _merge_queue: Array[RigidBody3D] = []
+## Piece 19: once a collapse or blast fills the field past BIG_MERGE_LIVE, a
+## big piece that settles later merges too, so a whole-house pile ends with no
+## live bodies. A light field still keeps its lone big pieces as real bodies.
+## _big_merges counts those big pieces merged under heavy pressure.
+var _heavy_field := false
+var _big_merges := 0
+var _burn_spreads := 0
 var _view_origin := Vector3.ZERO
 var _group_jobs: Array[Dictionary] = []
 
@@ -552,6 +571,12 @@ func _update_body_looks(delta: float) -> void:
 				continue
 			var left := float(burning_body.get_meta("char_left", 0.0)) - delta
 			burning_body.set_meta("char_left", left)
+			# Piece 19: a burning piece that has landed sets fire to what it
+			# lies on. It tries once, so a burning chip cannot spam ignition.
+			if left <= CHAR_BURN_TIME * 0.5 and not bool(burning_body.get_meta("spread_done", false)) \
+					and burning_body.linear_velocity.length() <= BURN_SPREAD_SPEED:
+				burning_body.set_meta("spread_done", true)
+				_spread_from_debris(burning_body)
 			if left <= CHAR_BURN_TIME * 0.45 and float(burning_body.get_meta("char", 0.0)) < 0.95:
 				burning_body.set_meta("char", 1.0)
 				_charred_total += 1
@@ -1347,6 +1372,7 @@ func _activate(body: RigidBody3D) -> void:
 	body.sleeping = false
 	body.visible = true
 	body.set_meta("active", true)
+	body.remove_meta("spread_done")
 	body.remove_meta("barrel")
 	body.remove_meta("fuse")
 	body.remove_meta("hold_until")
@@ -1367,6 +1393,8 @@ func _activate(body: RigidBody3D) -> void:
 	_active.append(body)
 	_live += 1
 	_peak_live = maxi(_peak_live, _live)
+	if _live > BIG_MERGE_LIVE:
+		_heavy_field = true
 
 
 func _release(body: RigidBody3D) -> void:
@@ -1396,6 +1424,7 @@ func _release(body: RigidBody3D) -> void:
 	body.remove_meta("hold_basis0")
 	body.remove_meta("hold_lean_extra")
 	body.remove_meta("vel_h")
+	body.remove_meta("spread_done")
 	_burning_bodies.erase(body)
 	body.set_meta("cells", [])
 	if not _free.has(body):
@@ -1816,7 +1845,12 @@ func _check_body(body: RigidBody3D, now: int) -> bool:
 				return true
 	body.set_meta("last_speed", speed)
 
-	if speed < SETTLE_SPEED and spin < SETTLE_SPIN:
+	var settle_speed := SETTLE_SPEED
+	var settle_spin := SETTLE_SPIN
+	if (body.get_meta("cells", []) as Array).size() <= SETTLE_SMALL_CELLS:
+		settle_speed = SETTLE_SMALL_SPEED
+		settle_spin = SETTLE_SMALL_SPIN
+	if speed < settle_speed and spin < settle_spin:
 		var still := float(body.get_meta("still", 0.0)) + step
 		body.set_meta("still", still)
 		if still >= SETTLE_TIME:
@@ -2202,6 +2236,15 @@ func _knock_cells(body: RigidBody3D, speed: float) -> void:
 		if collider is Node and (collider as Node).is_in_group("prop"):
 			return
 		point = hit["position"]
+	# Piece 19: a heavy landing right at the player's feet must not open the
+	# road under them. The player has no way out of a 0.5 m road hole, so this
+	# crush is skipped when its centre is within half a metre of the standing
+	# player. The piece still lands, makes dust and shakes the camera.
+	var player := get_tree().get_first_node_in_group("player") as Node3D
+	if player != null:
+		var off := point - player.global_position
+		if Vector2(off.x, off.z).length() < 0.55 and absf(off.y) < 1.0:
+			return
 	_world_hits += 1
 	_last_world_hit = now
 	# A heavy piece bites a wider hole. A 900 kg slab at 15 m/s takes out about
@@ -2326,7 +2369,9 @@ func _settle(body: RigidBody3D) -> bool:
 	# Fast nuke bodies (96 cells) stay as frozen live bodies; merging one of
 	# them would write 384 heap pieces in one step. Collapse and blast bodies
 	# up to MAX_CELLS merge under pressure so their slot returns to the queue.
-	if cells.size() <= MERGE_MAX_CELLS or (cells.size() <= MAX_CELLS and _live > BIG_MERGE_LIVE):
+	if cells.size() <= MERGE_MAX_CELLS or (cells.size() <= MAX_CELLS and (_live > BIG_MERGE_LIVE or _heavy_field)):
+		if cells.size() > MERGE_MAX_CELLS:
+			_big_merges += 1
 		_merge_queue.append(body)
 	return false
 
@@ -2405,6 +2450,11 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
 	var to_local := mmi.global_transform.affine_inverse()
 	var idx := base
 	var dust_film := float(body.get_meta("dust_film", 0.0))
+	# Piece 19: a burning piece still sets fire to what it rests on when it
+	# merges; after this its live burn state ends on the heap.
+	if _burning_bodies.has(body) and not bool(body.get_meta("spread_done", false)):
+		body.set_meta("spread_done", true)
+		_spread_from_debris(body)
 	# A piece that was still burning when it settled finishes as black char
 	# on the heap instead of freezing half brown forever.
 	if _burning_bodies.has(body):
@@ -2450,6 +2500,9 @@ func _merge_to_heap(body: RigidBody3D) -> bool:
 	_heap_merged += 1
 	# The heap used to be visual only, so fresh rubble fell through the pile.
 	# One box per piece is cheap and makes the heap a real surface to land on.
+	# Piece 19 tried the piece's convex hull here: it fits tighter, but adding
+	# convex shapes to the heap body made merge frames cost 2x in the smoke
+	# budget (nuke stage 9.6 -> 16-23 ms), so the cheap box stays.
 	var shape_node: CollisionShape3D = null
 	if _heap_shapes.size() < HEAP_SHAPES_MAX:
 		var box := BoxShape3D.new()
@@ -2913,6 +2966,18 @@ func _ignite(pos: Vector3, radius: float) -> void:
 		_fire.call("ignite", pos, radius)
 
 
+## Piece 19: a burning loose piece that rests on burnable material (wood
+## floor, roof, road) starts a small fire there. Counted for the field gate.
+func _spread_from_debris(body: RigidBody3D) -> void:
+	if _fire == null or not is_instance_valid(_fire):
+		_fire = get_tree().get_first_node_in_group("fire_system")
+	if _fire == null or not _fire.has_method("ignite"):
+		return
+	var added := int(_fire.call("ignite", body.global_position + Vector3.UP * 0.2, BURN_SPREAD_RADIUS))
+	if added > 0:
+		_burn_spreads += 1
+
+
 func _shake(amount: float, pos: Vector3) -> void:
 	var player := get_tree().get_first_node_in_group("player")
 	if player != null and player.has_method("add_shake_at"):
@@ -2951,6 +3016,7 @@ func reset_all() -> void:
 	_pending.clear()
 	_group_jobs.clear()
 	_merge_queue.clear()
+	_heavy_field = false
 	_clear_heap()
 	_last_impact_msec = 0
 	_last_world_hit = -10000
@@ -2965,6 +3031,8 @@ func reset_all() -> void:
 	_spawned_total = 0
 	_split_total = 0
 	_settled_total = 0
+	_big_merges = 0
+	_burn_spreads = 0
 	_sleep_probe_settles = 0
 	_wedge_settles = 0
 	_fell_released = 0
@@ -3041,6 +3109,7 @@ func look_stats() -> Dictionary:
 		"burning": _burning_bodies.size(),
 		"heap_burning": _heap_burning.size(),
 		"still_age_seconds": STILL_AGE_SECONDS,
+		"fire_spreads": _burn_spreads,
 	}
 
 
@@ -3067,6 +3136,8 @@ func physics_stats() -> Dictionary:
 		"tip_max_angle": _tip_max_angle,
 		"retired": _retired_total,
 		"deburden_merges": _deburden_merges,
+		"big_merges": _big_merges,
+		"heavy_field": _heavy_field,
 		"lean_progress_rad": _lean_progress_rad,
 		"peak_speed": _peak_speed_seen,
 		"merged": _heap_merged,

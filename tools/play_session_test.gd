@@ -476,15 +476,17 @@ func _section_pause_fly_settings() -> void:
 	GameSettings.set_window(1, Vector2i(1600, 900))
 	GameSettings.set_preset(3, self)
 	GameSettings.set_slow_motion(0.6)
+	GameSettings.set_reflections(false, self)
 	GameSettings.load_settings()
-	if GameSettings.preset != 3 or GameSettings.window_mode != 1 or GameSettings.resolution != Vector2i(1600, 900) or GameSettings.shake != 0 or absf(GameSettings.slow_motion - 0.6) > 0.001:
-		_fail("settings: did not round trip (preset=%d mode=%d res=%s shake=%d slow=%.2f)" % [
-			GameSettings.preset, GameSettings.window_mode, str(GameSettings.resolution), GameSettings.shake, GameSettings.slow_motion,
+	if GameSettings.preset != 3 or GameSettings.window_mode != 1 or GameSettings.resolution != Vector2i(1600, 900) or GameSettings.shake != 0 or absf(GameSettings.slow_motion - 0.6) > 0.001 or GameSettings.reflections:
+		_fail("settings: did not round trip (preset=%d mode=%d res=%s shake=%d slow=%.2f reflections=%s)" % [
+			GameSettings.preset, GameSettings.window_mode, str(GameSettings.resolution), GameSettings.shake, GameSettings.slow_motion, str(GameSettings.reflections),
 		])
 	GameSettings.set_preset(1, self)
 	GameSettings.set_shake(25)
 	GameSettings.set_window(0, Vector2i(1920, 1080))
 	GameSettings.set_slow_motion(GameSettings.SLOW_DEFAULT)
+	GameSettings.set_reflections(true, self)
 	await _reset()
 	_invariants("after pause/fly/settings")
 	_ok("pause, fly and settings done")

@@ -143,12 +143,15 @@ shows the fly controls.
 ### Graphics
 
 Press Esc to pause. The GRAPHICS panel lets you pick a preset (LOW, MEDIUM,
-HIGH, ULTRA), the window mode, the resolution, the SHAKE strength and the
-slow motion speed. The choice is saved and comes back the next time you start
-the game. MEDIUM is the default.
+HIGH, ULTRA), the window mode, the resolution, the SHAKE strength, the slow
+motion speed and the REFLECTIONS switch. The choice is saved and comes back
+the next time you start the game. MEDIUM is the default.
 
-ULTRA and HIGH turn on bounce light and screen reflections. If the game is
-slow, pick MEDIUM or LOW.
+ULTRA and HIGH turn on bounce light and screen reflections. The REFLECTIONS
+switch removes reflected surfaces: it turns off screen-space reflections and
+the sky reflected light, so wet road, glass and metal lose their mirror sheen.
+It is off by default on Android and on by default on desktop. If the game is
+slow, turn REFLECTIONS off or pick MEDIUM or LOW.
 
 ### Destruction
 
@@ -160,12 +163,21 @@ hit on the same spot breaks deeper, and badly cracked concrete or wood can
 give way under its own weight. Cracks clear when you reset the map.
 
 When rubble comes to rest, it becomes a solid heap. New pieces land on the
-heap instead of falling through it.
+heap instead of falling through it. Once a collapse has filled the field with
+bodies, every settled piece joins the heap, so the pile ends with no loose
+bodies left. A light field keeps a lone big piece as a real body.
+
+Small chips settle sooner than large slabs, so the tail of a pile stops
+sooner. A heavy piece landing right at the player's feet does not open the
+road under them.
 
 Rubble breaks again when it lands hard. A piece that stops lies flat and stays
 put, so heaps stack. Concrete falls fast and thuds. Wood tumbles and slides.
 Glass breaks into many small shards. Wood burns and spreads fire. Gas barrels
-fly away and blow up.
+fly away and blow up. Burning loose wood keeps burning after it lands and
+starts a small fire on the wood, roof or road under it. Fire heat cracks glass
+first and then shatters the pane into shards, so a window next to a fire can
+break on its own.
 
 Each material gives way in its own way. Rebar holds broken concrete and brick
 for a moment before it drops. Thin wood snaps at the middle along the grain.
@@ -228,6 +240,11 @@ low flame; concrete, metal and glass do not burn and stop a cell-to-cell
 spread. A fire that reaches fuel barrels, cars, the tanker or a gas line sets
 them off fast and loud and throws the fire further.
 
+Burning rubble that lands on wood or road starts a new fire there. The heat
+pulse from a strong fire also cracks glass panes near it and then shatters
+them into glass shards. Glass does not burn, but it does not stop the heat
+from breaking it.
+
 Cells that burn long enough char, weaken and break off on their own, so a
 burning house can drop its wall and roof without any weapon. Wood first turns
 brown, then black, so you can see where the fire has been. Burning spots have
@@ -254,7 +271,9 @@ Fire is checked by `tools/fire_test.gd` and `tools/spreading_fire_test.gd`
 fuel barrel, char and self-collapse, the cap, reset, preset change, wind,
 slow motion, bigger burns on the old wooden house, the brick house block and
 the glass shop, a full fence line burn, the fire look state and clean
-reset/preset clears. The 5-run blast and collapse frame budget with a big fire
+reset/preset clears. Burning rubble starting a fire, and fire heat cracking
+and shattering glass, are checked by `tools/p419_field_test.gd` (gate
+`field`). The 5-run blast and collapse frame budget with a big fire
 burning is in README.md under "Next update Piece 7: fire polish". All of these
 run headless: the look has not been judged on a screen and no GPU test ran
 here, so check the fire look on your machine.

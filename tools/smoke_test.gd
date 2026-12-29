@@ -6,9 +6,12 @@ extends SceneTree
 ## Run: godot --headless --path . --script res://tools/smoke_test.gd
 
 const WEAPON_NAMES := ["hammer", "rocket", "c4", "nuke", "sonic", "cluster", "grenade", "singularity", "torpedo"]
+## The running version must match project.godot config/version. Bump this with
+## the version so a release check cannot pass on a stale build.
+const EXPECTED_VERSION := "0.19.0"
 
 const SPOTS := [
-	Vector3(19.0, 1.3, 16.3), # hammer: 1.7 m from the apartment wall
+	Vector3(19.25, 1.3, 16.3), # hammer: 1.7 m from the apartment wall, clear of the window edge
 	Vector3(22.0, 1.3, 12.0), # rocket: 6 m from the wall
 	Vector3(25.0, 1.3, 35.4), # C4: 2.6 m from the north wall inside the block
 	Vector3(52.0, 1.3, 52.0), # nuke: a dense block, far from the later checks
@@ -244,14 +247,16 @@ func _check_static() -> void:
 	GameSettings.window_mode = 2
 	GameSettings.resolution = Vector2i(1600, 900)
 	GameSettings.shake = 40
+	GameSettings.reflections = false
 	GameSettings.save_settings()
 	GameSettings.preset = 0
 	GameSettings.window_mode = 0
 	GameSettings.resolution = Vector2i(1280, 720)
 	GameSettings.shake = 100
+	GameSettings.reflections = true
 	GameSettings.load_settings()
-	print("smoke: settings saved/loaded preset=%d window=%d res=%s shake=%d" % [
-		GameSettings.preset, GameSettings.window_mode, GameSettings.resolution, GameSettings.shake,
+	print("smoke: settings saved/loaded preset=%d window=%d res=%s shake=%d reflections=%s" % [
+		GameSettings.preset, GameSettings.window_mode, GameSettings.resolution, GameSettings.shake, str(GameSettings.reflections),
 	])
 	if GameSettings.preset != 3 or GameSettings.window_mode != 2 or GameSettings.resolution != Vector2i(1600, 900):
 		push_error("smoke: graphics settings did not survive save and load")
@@ -259,6 +264,11 @@ func _check_static() -> void:
 	if GameSettings.shake != 40:
 		push_error("smoke: the shake setting did not survive save and load (%d)" % GameSettings.shake)
 		_failed = true
+	if GameSettings.reflections:
+		push_error("smoke: the reflections setting did not survive save and load")
+		_failed = true
+	# Put reflections back on for the lighting checks that follow.
+	GameSettings.set_reflections(true, self)
 
 	# MEDIUM must give real bounce light; HIGH adds reflections.
 	var lighting := _main.get_node_or_null("Lighting")
@@ -281,6 +291,16 @@ func _check_static() -> void:
 			if not world_env.environment.ssr_enabled:
 				push_error("smoke: SSR is off at HIGH")
 				_failed = true
+			# The Reflections option must remove SSR and sky reflected light.
+			GameSettings.set_reflections(false, self)
+			if world_env.environment.ssr_enabled or world_env.environment.reflected_light_source != Environment.REFLECTION_SOURCE_DISABLED:
+				push_error("smoke: reflections off still leaves reflected surfaces on")
+				_failed = true
+			GameSettings.set_reflections(true, self)
+			if not world_env.environment.ssr_enabled or world_env.environment.reflected_light_source != Environment.REFLECTION_SOURCE_SKY:
+				push_error("smoke: reflections on did not restore SSR and sky reflected light")
+				_failed = true
+			print("smoke: reflections off/on ssr=%s source=%d" % [world_env.environment.ssr_enabled, world_env.environment.reflected_light_source])
 			lighting.call("apply_preset", 1)
 
 	# Version compare: older, same, newer and a broken file.
@@ -303,8 +323,8 @@ func _check_static() -> void:
 	if good.get("version", "") != "0.6.0" or int(good.get("size", 0)) != 1234:
 		push_error("smoke: a good version.json did not parse")
 		_failed = true
-	if running != "0.18.0" or Updater.compare_versions("0.18.0", running) != 0:
-		push_error("smoke: running version is not 0.18.0 (%s)" % running)
+	if running != EXPECTED_VERSION or Updater.compare_versions(EXPECTED_VERSION, running) != 0:
+		push_error("smoke: running version is not %s (%s)" % [EXPECTED_VERSION, running])
 		_failed = true
 	if _main.get_node_or_null("Updater") == null or not _hud.has_method("on_update_found"):
 		push_error("smoke: updater is not wired")
@@ -347,6 +367,7 @@ func _check_static() -> void:
 	GameSettings.preset = 1
 	GameSettings.window_mode = 0
 	GameSettings.resolution = Vector2i(1920, 1080)
+	GameSettings.reflections = true
 	GameSettings.save_settings()
 
 

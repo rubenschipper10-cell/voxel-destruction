@@ -209,6 +209,15 @@ var _glass_last_carve := 0
 const STRESS_MAX := 4.0
 var _blast_stress_added := 0
 var _heat_strain_added := 0
+## Piece 19: fire heat cracks glass first (GLASS_HEAT_CRACK) and then
+## shatters it into shards (GLASS_HEAT_BREAK). Heat per cell index is kept
+## here and cleared on RESET MAP.
+const GLASS_HEAT_CRACK := 0.24
+const GLASS_HEAT_BREAK := 0.55
+const HEAT_GLASS_BREAK_MAX := 4
+var _glass_heat := {}
+var _heat_glass_cracked := 0
+var _heat_glass_broken := 0
 ## Piece 13: reaction counters for the material gate.
 var _finish_plaster := 0
 var _finish_tile := 0
@@ -2045,7 +2054,10 @@ func add_blast_stress(centre: Vector3, radius: float, strength: float) -> int:
 
 ## Piece 18: fire heat weakens the structure around burning cells. Small load
 ## on concrete, brick and wood near the heat, so a burning floor sags and
-## drops sooner.
+## drops sooner. Piece 19: the same heat cracks glass, then shatters the pane
+## into glass shards (cracks_broken) and lets the collapse pass check what it
+## held. Up to HEAT_GLASS_BREAK_MAX panes break per pulse, so the work stays
+## bounded when a whole glass front faces a fire.
 func add_heat_strain(centre: Vector3, radius: float, amount: float) -> int:
 	if radius <= 0.0 or amount <= 0.0:
 		return 0
@@ -2057,11 +2069,32 @@ func add_heat_strain(centre: Vector3, radius: float, amount: float) -> int:
 	var max_z := mini(WORLD_CELLS.z - 1, int(ceil((centre.z + radius) / CELL)))
 	var radius_sq := radius * radius
 	var count := 0
+	var glass_broken: Array[Vector3i] = []
 	for gz in range(min_z, max_z + 1):
 		for gy in range(min_y, max_y + 1):
 			for gx in range(min_x, max_x + 1):
 				var i := _idx(gx, gy, gz)
 				var mat := int(_grid[i])
+				if mat == VoxelMaterials.GLASS:
+					if glass_broken.size() >= HEAT_GLASS_BREAK_MAX:
+						continue
+					var goff := _cell_pos(gx, gy, gz) - centre
+					var gdist_sq := goff.length_squared()
+					if gdist_sq > radius_sq:
+						continue
+					var gfall := 1.0 - sqrt(gdist_sq) / radius
+					var heat := float(_glass_heat.get(i, 0.0)) + amount * gfall
+					_glass_heat[i] = heat
+					if int(_damage[i]) == 0 and heat >= GLASS_HEAT_CRACK:
+						_damage[i] = 1
+						_mark_block_damage(gx, gy, gz, 0, 1)
+						_cracked_total += 1
+						_heat_glass_cracked += 1
+						if _tint_queue.size() < TINT_QUEUE_MAX:
+							_tint_queue.append(Vector4(gx, gy, gz, 1))
+					if heat >= GLASS_HEAT_BREAK:
+						glass_broken.append(Vector3i(gx, gy, gz))
+					continue
 				if mat != VoxelMaterials.CONCRETE and mat != VoxelMaterials.BRICK and mat != VoxelMaterials.WOOD:
 					continue
 				var off := _cell_pos(gx, gy, gz) - centre
@@ -2082,6 +2115,29 @@ func add_heat_strain(centre: Vector3, radius: float, amount: float) -> int:
 					_strain[i] = next
 					count += 1
 	_heat_strain_added += count
+	if not glass_broken.is_empty():
+		var gpos: Array[Vector3] = []
+		var gmats := PackedByteArray()
+		for c in glass_broken:
+			var gi := _idx(c.x, c.y, c.z)
+			_glass_heat.erase(gi)
+			if int(_grid[gi]) != VoxelMaterials.GLASS:
+				continue
+			var gp := _cell_pos(c.x, c.y, c.z)
+			if _remove_cell(c.x, c.y, c.z) == 0:
+				continue
+			gpos.append(gp)
+			gmats.append(VoxelMaterials.GLASS)
+		if not gpos.is_empty():
+			_mark_pending_raw()
+			_heat_glass_broken += gpos.size()
+			destroyed_total += gpos.size()
+			cells_destroyed.emit(destroyed_total)
+			cracks_broken.emit(gpos, gmats)
+			if not _quiet:
+				var gbox := _bounds_of(gpos)
+				region_destroyed.emit(gbox)
+				_check_barrels(gpos, gbox)
 	# Fire heat that adds new load to the structure around it counts as a fire
 	# weakened cell in the reaction report (each cell once).
 	for gz2 in range(min_z, max_z + 1):
@@ -2099,9 +2155,11 @@ func add_heat_strain(centre: Vector3, radius: float, amount: float) -> int:
 	return count
 
 
-## Piece 18: stress report for the collapse gate.
+## Piece 18: stress report for the collapse gate. Piece 19 adds the glass
+## heat counters (cracked panes, shattered panes).
 func stress_stats() -> Dictionary:
-	return {"blast_stress_cells": _blast_stress_added, "heat_strain_cells": _heat_strain_added}
+	return {"blast_stress_cells": _blast_stress_added, "heat_strain_cells": _heat_strain_added,
+		"heat_glass_cracked": _heat_glass_cracked, "heat_glass_broken": _heat_glass_broken}
 
 
 func strain_at_cell(gx: int, gy: int, gz: int) -> float:
@@ -3233,6 +3291,9 @@ func reset_map() -> void:
 	_fire_weakened_seen.clear()
 	_blast_stress_added = 0
 	_heat_strain_added = 0
+	_glass_heat.clear()
+	_heat_glass_cracked = 0
+	_heat_glass_broken = 0
 	_front_kinds.clear()
 	_framed_version += 1
 	for chunk in chunks:

@@ -1,4 +1,4 @@
-# Voxel Destruction — v0.18.0
+# Voxel Destruction — v0.19.0
 
 A first-person voxel city that you can take apart. The city is four blocks on
 128 m by 128 m, with a grid of streets. The city, the props and most sounds are
@@ -19,6 +19,30 @@ Windows may show "Windows protected your PC". Click **More info**, then
 **Run anyway**. The exe has no signature.
 
 Full start guide: [HOW-TO-PLAY.md](HOW-TO-PLAY.md).
+
+## New in v0.19.0
+
+- **REFLECTIONS switch (Android port and desktop).** The pause panel GRAPHICS
+  row has a REFLECTIONS switch. It is on by default on desktop and off by
+  default on Android or any mobile build. When it is off, the game turns off
+  screen-space reflections and the sky reflected light, so the wet road, glass
+  and metal lose their mirror sheen. The choice is saved and comes back after
+  a restart.
+- **Fire heat cracks and shatters glass.** Fire heat warms glass panes now.
+  A pane cracks first, then shatters into normal glass shards, up to 4 panes
+  per fire pulse. Fire can open a window and leave a hole.
+- **Burning rubble starts new fires.** A burning loose wood piece that lands
+  or merges into the heap starts one small fire (0.9 m) on what is under it.
+- **Pile tail and player feet.** Small chips settle sooner, and a wedged piece
+  is held after 4 quiet support misses instead of 8. After a heavy collapse
+  fills the field, big settled pieces also merge into the heap, so the pile
+  ends with no loose bodies left; a light field still keeps a lone big slab as
+  a real, asleep body. A heavy landing no longer carves the road under the
+  standing player's feet.
+- **New gate.** `tools/p419_field_test.gd` checks the pile settle, hot glass,
+  burning rubble spread and the REFLECTIONS switch. Run all gates with
+  `tools/p419_gates.sh`. Details and gate numbers are under "Piece 19
+  closeout" at the end of this file.
 
 ## New in v0.18.0
 
@@ -452,7 +476,7 @@ Publish a new version (sets the version, builds, zips, writes version.json,
 makes the release with the exe, the zip and version.json):
 
 ```bash
-python tools/publish.py 0.17.0
+python tools/publish.py 0.19.0
 ```
 
 The script needs a GitHub token in `GH_TOKEN`. It asks for one when the
@@ -7029,3 +7053,120 @@ FIRE heat strain 15 cells, max 0.30.
 - Whole-house settle takes 11-13 s of headless time with the 160-body cap and
   the 16k-cell heap; bigger cuts still retire pieces above the heap cell cap.
 - No commit, push, tag, release or publish was done.
+
+## Piece 19 closeout: hot glass, burning rubble and the Reflections option
+
+This piece is released as v0.19.0 (tag `v0.19.0`). The release is at
+`https://github.com/rubenschipper10-cell/voxel-destruction/releases/tag/v0.19.0`
+with `VoxelDestruction.exe`, `voxel-destruction-v0.19.0-win.zip` and
+`version.json`. The Windows exe is built from this source by the GitHub
+release workflow; the Android port is not built in this repo.
+
+### What changed
+
+- **Reflections option (Android port and desktop).** `scripts/core/game_settings.gd`
+  adds a saved `graphics/reflections` value, `GameSettings.reflections` and
+  `set_reflections(value, tree)`. It is on by default on desktop and off by
+  default on Android or any mobile build (`default_reflections()`).
+  `scripts/world/lighting.gd` turns screen-space reflections off and sets
+  `reflected_light_source` to `DISABLED` when the value is off, so the wet
+  road, glass and metal lose their mirror sheen. The pause panel GRAPHICS row
+  gets a `ReflectionsToggle` switch (`scripts/ui/hud.gd`); it is synced every
+  time the panel opens. The setting is saved in `user://settings.cfg` and
+  comes back after a restart.
+- **Fire heat cracks and shatters glass.** `VoxelWorld.add_heat_strain` now
+  heats glass cells too. A pane cracks at 0.24 heat and breaks at 0.55, up to
+  4 panes per fire pulse. Broken panes use the normal glass break path (crack
+  fan, break pulse, shards), so fire opens a window and leaves a hole like a
+  blast does. Counters: `stress_stats().heat_glass_cracked` and
+  `heat_glass_broken`.
+- **Burning rubble starts new fires.** A burning loose wood piece that lands
+  (speed 1.25 m/s or less) or merges into the heap calls
+  `FireSystem.ignite(pos, 0.9)` once, so a burning chunk carries fire across
+  the road. Counter: `look_stats().fire_spreads`.
+- **Pile tail and player feet.** Small chips (4 cells or less) settle at
+  1.4 m/s and 4.5 rad/s instead of 0.85 and 2.6. A wedged body waits 4 quiet
+  support misses instead of 8. Once a collapse fills the field with more than
+  130 bodies (`_heavy_field`), big pieces over 16 cells also merge into the
+  heap after they settle; a light field still keeps its lone 20-cell slab as a
+  live, frozen, asleep body. A heavy landing no longer carves the road under
+  the player's feet (`_knock_cells` keeps 0.55 m sideways and 1.0 m above the
+  standing player).
+- **Docs and gates.** `HOW-TO-PLAY.md` graphics, destruction and fire
+  sections; new `tools/p419_field_test.gd` (SETTLE, GLASS, SPREAD, REFLECT)
+  and `tools/p419_gates.sh`; smoke and play-session settings checks now cover
+  the reflections flag.
+
+A tighter heap collider (each heap piece's convex hull) was tried and
+reverted: merge frames got about twice as expensive in the smoke budget
+(nuke stage 10.3 ms -> 16-23 ms), so the cheap box collider stays.
+
+### What the gates show on this host
+
+Final code, logs in `build/p419_logs/final_*.log`:
+
+- `smoke_test`: OK. Nuke worst stage 10.34 ms; full collapse ended with 0 live
+  bodies, `worst_pass_ms=14.44`, `debris_script_ms=15.54`. Settings round trip
+  and reflections off/on checks passed.
+- `p419_field_test`: OK, `fails=0`. SETTLE: light field live=1, `big_merges=0`;
+  heavy field live=0, `big_merges=1`, `heap_shapes=1`. GLASS: cracked=12
+  cells, broken=8, 3 batches, 8 pieces, crack pulse 1, break pulse 2, cell
+  removed. SPREAD: 1 lit piece, 1 spread, 9 road cells touched. REFLECT: HUD
+  switch, direct API, saved file and pause sync all passed.
+- `rubble_test`: OK. 28 spawned = 1 live (asleep slab) + 27 merged, settle
+  766 ms.
+- `p418_collapse_test --only duck`: OK, heap clearance 2.51 m, roof true.
+- `p413_reactions_test --only fire`: OK. `RX_FIRE peak_y=8 draft=56
+  weak_breaks=6 hole_climbs=10 weakened=55 burned=6`.
+- `p412_physics_test --only settle`: OK, drift 0.0000, merged=165, wedge=5.
+- `p418_collapse_test --only pile`: 3 of 3 runs OK. Two runs ended early with
+  0 live bodies (8.9 s and 9.6 s); the third ended at 13.1 s with 2 live, the
+  player at y=1.00 and the capsule clear.
+
+Earlier full batch (`build/p419_logs/*.log`), run before the heap collider was
+put back to the box, so the heap shape differs slightly; all passed:
+
+- `collapse_chain`: OK, share 87.6%, 33 waves, peak live 160, worst support
+  5.28 ms.
+- `collapse_tip`: OK, max tilt 1.771, shift 11.63. `collapse_blast`: OK, 1184
+  stress cells, max strain 1.21. `collapse_crush`: OK, heavy mass 552, light
+  crushed 3. `p418_collapse_test --only fire`: OK, heat strain on 15 cells.
+- `fire_test`: OK. Barrel fire peak 90, burned 365 cells. House block seed
+  reached 3 floors and 5 rooms, 146 of 427 wood cells lost (34%). Old house
+  corner 372 of 512 (73%). Office/shop 29 of 263 (11%). Fence line burned all
+  4 planks.
+- `spreading_fire_test`: OK, 323 burned, 71 charred, 176 collapsed.
+- `p413_reactions_test` full and `p418_collapse_test` full (`reactions`,
+  `collapse_tool`): OK. `map_detail_test`: OK. `pile_test`: OK.
+- `play_session_test`: OK (with the final settings and HUD code).
+
+One full `p412_physics_test` run failed one check: wall pile not still
+(`moving=1 drift=0.302`) at the 3.9 s watch, a late sliding piece. That run
+also had the hull collider and the 8-miss wedge wait. After the final code,
+`--only settle` passed 3 more times in a row. The full `p412` suite was not
+rerun after the heap collider went back to the box.
+
+### Limits and what is left for Ruben
+
+- Headless only: no GPU, no screen, no Android device, no Android export
+  preset and no Windows run. The look with REFLECTIONS on and off, the switch
+  position in the pause panel, and the Android default were not seen on a
+  real screen. The Android port gets the option through `GameSettings` and
+  the pause panel if it uses these scripts.
+- `p418 --only pile` is flaky on this 2-core host (the baseline also failed
+  here). With the final code the player stayed at y=1.00 in every run, and
+  the last 3 runs passed; earlier runs failed with 1-8 live bodies left at
+  13.1 s or once with a piece resting against the player capsule.
+
+### Release build
+
+- Local dry run of the release script (`tools/publish.py 0.19.0 --dry-run`,
+  same steps as the GitHub release workflow): `VoxelDestruction.exe`
+  105,169,144 bytes, `voxel-destruction-v0.19.0-win.zip` 37,980,957 bytes, zip
+  CRC OK, exe starts with `MZ`, and `FileVersion`/`ProductVersion` read
+  0.19.0. The GitHub release workflow rebuilds this same source on its runner
+  and publishes the exe, the zip and `version.json` under the `v0.19.0` tag.
+- No Android build was made: this repo has no Android export preset, no
+  Android export templates, no Android SDK and no touch controls. The
+  REFLECTIONS option is ready for the Android port through the saved setting
+  and the pause panel.
