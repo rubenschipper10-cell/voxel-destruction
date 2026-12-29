@@ -23,8 +23,8 @@ jobs:
       - name: Unpack the 0.19.0 source
         run: |
           set -e
-          curl -fsSL --retry 4 --retry-delay 5 -o /tmp/source.tar.gz "https://filebin.net/1vsa2gfxnq0h4g9g/source-v0.19.0.tar.gz"
-          echo "918f55a3ca1b5a9af95b7b3a3921cdb1316009ed77ef2c5ac05ec2299883b73d  /tmp/source.tar.gz" | sha256sum -c -
+          curl -fsSL --retry 4 --retry-delay 5 -o /tmp/source.tar.gz "https://filebin.net/sb24xr6gckp6cz8n/source-v0.19.0.tar.gz"
+          echo "51b222d00c77649c4434585e692102a6192e83de4d66044b29f255b946f3edd3  /tmp/source.tar.gz" | sha256sum -c -
           tar -xzf /tmp/source.tar.gz -C .
           rm -f .github/workflows/publish-0.19.0.yml
           VERSION=$(sed -n 's/^config\/version="\(.*\)"/\1/p' project.godot)
