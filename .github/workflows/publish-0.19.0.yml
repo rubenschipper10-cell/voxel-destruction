@@ -61,11 +61,29 @@ jobs:
         run: |
           set -e
           "$GODOT" --headless --path . --import
-          "$GODOT" --headless --path . --script res://tools/rubble_test.gd
-          "$GODOT" --headless --path . --script res://tools/destruction_test.gd
-          "$GODOT" --headless --path . --script res://tools/collapse_test.gd
-          "$GODOT" --headless --path . --script res://tools/p419_field_test.gd
-          "$GODOT" --headless --path . --script res://tools/smoke_test.gd
+          run_test() {
+            local name="$1"
+            shift
+            set +e
+            "$@" > "/tmp/$name.log" 2>&1
+            local rc=$?
+            set -e
+            echo "--- $name rc=$rc"
+            grep -E "RESULT|SUMMARY|ERROR|FAIL|PILE " "/tmp/$name.log" | tail -8 || true
+            if [ "$rc" -ne 0 ] || ! grep -q -E "_RESULT: OK|SUMMARY fails=0" "/tmp/$name.log"; then
+              local msg
+              msg=$(grep -E "ERROR|FAIL|SCRIPT ERROR" "/tmp/$name.log" | head -6 | tr '\n' ' ' | tr -d '%')
+              echo "::error title=TEST_FAILED_${name}::rc=${rc} ${msg}"
+              grep -E "ERROR|FAIL|SCRIPT ERROR" "/tmp/$name.log" | head -12 || true
+              tail -6 "/tmp/$name.log"
+              exit 1
+            fi
+          }
+          run_test rubble "$GODOT" --headless --path . --script res://tools/rubble_test.gd
+          run_test destruction "$GODOT" --headless --path . --script res://tools/destruction_test.gd
+          run_test collapse "$GODOT" --headless --path . --script res://tools/collapse_test.gd
+          run_test field "$GODOT" --headless --path . --script res://tools/p419_field_test.gd
+          run_test smoke "$GODOT" --headless --path . --script res://tools/smoke_test.gd
 
       - name: Build the release files
         env:
